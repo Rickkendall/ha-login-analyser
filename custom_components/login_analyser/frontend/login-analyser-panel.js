@@ -77,6 +77,7 @@ class LoginAnalyserPanel extends HTMLElement {
       if (kind === "ban") await this._ws({ type: "login_analyser/ban", ip, ...extra });
       if (kind === "unban") await this._ws({ type: "login_analyser/unban", ip });
       if (kind === "enrich") await this._ws({ type: "login_analyser/enrich", ip });
+      if (kind === "refreshlists") await this._ws({ type: "login_analyser/refresh_lists" });
     } catch (e) {
       alert(`Failed: ${e.message || e}`);
     }
@@ -137,6 +138,7 @@ class LoginAnalyserPanel extends HTMLElement {
         <div class="tile"><div class="n">${esc(s.unique_ips)}</div><div class="l">IPs on record</div></div>
         <div class="tile"><div class="n">${esc(s.active_bans)}</div><div class="l">active bans</div></div>
         <div class="tile"><div class="n">${tc ? flag(tc[0]) + " " + esc(tc[0]) : "—"}</div><div class="l">top country</div></div>
+        <div class="tile"><div class="n">${s.preblocked?.active ? esc(s.preblocked.requests_24h) : "off"}</div><div class="l">pre-blocked · 24h${s.preblocked?.active ? ` <span class="small">(${esc(s.preblocked.ips_24h)} IPs)</span>` : ""}</div></div>
       </div>`;
   }
 
@@ -268,11 +270,64 @@ class LoginAnalyserPanel extends HTMLElement {
         <td><button data-unban="${esc(ip)}">Unban</button></td></tr>`).join("") || `<tr><td colspan="7" class="muted">No bans.</td></tr>`}</tbody></table></div>`;
   }
 
+  _preblocked(d) {
+    const p = d.prefilter || {};
+    const modeText = { allow: "Only these countries may connect:", block: "Blocked countries:", off: "Country rule: off" }[p.country_mode] || "";
+    const status = `<div class="card">
+      <div class="ct">Pre-emptive blocking ${p.active ? `<span class="b ok">on</span>` : `<span class="b">off</span>`}</div>
+      ${p.active ? "" : `<p class="muted">Pick public blocklists and/or a country rule in <b>Settings → Devices & services → Login Analyser → Configure → Pre-emptive blocking</b>.
+        Matching IPs then get “403 Forbidden” on their first request, before they can try a password.</p>`}
+      <div>${esc(modeText)} ${p.country_mode === "off" ? "" : (p.countries || []).map((c) => `${flag(c)} ${esc(c)}`).join(", ")}
+        ${(p.invalid_countries || []).length ? `<span class="b bad">ignored: ${esc(p.invalid_countries.join(", "))}</span>` : ""}</div>
+      ${(p.sources || []).length ? `<table class="kv" style="margin-top:8px">${p.sources.map((x) => `<tr><td>${esc(x.label)}</td><td>
+        ${x.loaded ? `✅ ${esc(Number(x.entries).toLocaleString())} ranges` : "⏳ not loaded yet"}
+        ${x.fetched ? `<span class="muted small"> · updated ${ago(x.fetched, d.now)}</span>` : ""}
+        ${x.error ? `<div class="badt small">Last update failed ${ago(x.error_at, d.now)}: ${esc(x.error)}${x.loaded ? " (using the previous copy)" : ""}</div>` : ""}
+      </td></tr>`).join("")}</table>
+      <div class="actions"><button id="refreshlists" ${p.refreshing ? "disabled" : ""}>${p.refreshing ? "Updating…" : "Update lists now"}</button></div>` : ""}
+      <div class="muted small">Never blocked: LAN/private IPs, your whitelist, IPs that logged in successfully in the last 30 days, and webhooks (<code>/api/webhook/…</code>).
+      If an allowed person is blocked, add their IP to the whitelist.</div>
+    </div>`;
+    const rows = Object.entries(d.preblock_hits || {}).map(([ip, r]) => ({ ip, ...r })).sort((a, b) => (b.last ?? 0) - (a.last ?? 0));
+    const body = rows.slice(0, 500).map((r) => {
+      const g = r.enrichment?.geo || {};
+      return `<tr data-ip="${esc(r.ip)}" class="${this._selected === r.ip ? "sel" : ""}">
+        <td><code>${esc(r.ip)}</code></td>
+        <td>${flag(g.countryCode)} ${esc(g.country || "")}<div class="muted small">${esc(g.isp || g.org || "")}</div></td>
+        <td>${esc(r.reason)}</td>
+        <td>${top(r.paths, 2).map(([k]) => `<div class="small"><code class="path">${esc(k.slice(0, 80))}</code></div>`).join("")}</td>
+        <td class="num">${esc(r.count)}</td>
+        <td>${ago(r.last, d.now)}<div class="muted small">first ${ago(r.first, d.now)}</div></td></tr>`;
+    }).join("");
+    return `${status}
+      <div class="tablewrap" style="margin-top:12px"><table class="list">
+        <thead><tr><th>IP</th><th>Location</th><th>Why blocked</th><th>Requested</th><th>Requests</th><th>Seen</th></tr></thead>
+        <tbody>${body || `<tr><td colspan="6" class="muted">Nothing pre-blocked yet.</td></tr>`}</tbody></table></div>`;
+  }
+
   _success(d) {
     const rows = Object.entries(d.successes).sort((a, b) => b[1].last - a[1].last);
     return `<p class="muted">IPs that logged in successfully. These are trusted (never auto-banned) for 30 days if that option is on. Anything here you don't recognise is a red flag.</p>
       <div class="tablewrap"><table class="list"><thead><tr><th>IP</th><th>Logins</th><th>Last</th><th>User agent</th></tr></thead>
       <tbody>${rows.map(([ip, r]) => `<tr><td><code>${esc(ip)}</code></td><td>${esc(r.count)}</td><td>${esc(fmtTime(r.last))}</td><td class="small">${esc(r.user_agent)}</td></tr>`).join("") || `<tr><td colspan="4" class="muted">None recorded since install.</td></tr>`}</tbody></table></div>`;
+  }
+
+  _recordDetail(r, x) {
+    const kv = (k, v) => (v === undefined || v === null || v === "" ? "" : `<tr><td>${k}</td><td>${v}</td></tr>`);
+    return `
+      <div class="ct">Activity</div>
+      <table class="kv">
+        ${kv("Failed attempts", esc(r.count))}${kv("First seen", esc(fmtTime(r.first_seen)))}${kv("Last seen", esc(fmtTime(r.last_seen)))}
+        ${kv("Times banned", esc(r.ban_count))}${kv("Successful logins", esc(x.success?.count || 0))}
+        ${kv("Methods", esc(top(r.methods).map(([k, n]) => `${k}×${n}`).join(", ")))}
+      </table>
+      <div class="ct">What they tried</div>
+      ${top(r.categories).map(([k, n]) => `<div>${esc(k)} <span class="muted">×${esc(n)}</span></div>`).join("")}
+      ${Object.keys(r.usernames || {}).length ? `<div class="ct">Usernames</div><div>${top(r.usernames, 50).map(([k, n]) => `<code class="chip">${esc(k)} ×${esc(n)}</code>`).join(" ")}</div>` : ""}
+      ${Object.keys(r.passwords || {}).length ? `<div class="ct">Passwords</div><div>${top(r.passwords, 50).map(([k, n]) => `<code class="chip">${esc(k)} ×${esc(n)}</code>`).join(" ")}</div>` : ""}
+      <div class="ct">User agents</div>${top(r.user_agents, 10).map(([k, n]) => `<div class="small"><code>${esc(k || "(none)")}</code> ×${esc(n)}</div>`).join("")}
+      <div class="ct">URLs requested</div>${top(r.paths, 40).map(([k, n]) => `<div class="small"><code class="path">${esc(k)}</code> ×${esc(n)}</div>`).join("")}
+    `;
   }
 
   _drawer(d) {
@@ -281,7 +336,8 @@ class LoginAnalyserPanel extends HTMLElement {
     const ip = this._selected;
     if (!x) return `<div class="drawer"><div class="dh"><b>${esc(ip)}</b><button id="close">✕</button></div><div class="muted">Loading…</div></div>`;
     const r = x.record || {};
-    const en = r.enrichment || {};
+    const pb = x.preblock;
+    const en = r.enrichment || pb?.enrichment || {};
     const g = en.geo || {};
     const sh = en.shodan;
     const ab = en.abuse;
@@ -305,6 +361,8 @@ class LoginAnalyserPanel extends HTMLElement {
       </div>
       ${ban ? `<div class="alert bad">⛔ Banned: ${esc(ban.reason)} — ${ban.expires ? "until " + esc(fmtTime(ban.expires)) : "permanently"}${ban.enforced ? "" : " — <b>NOT enforced</b> (see setup)"}</div>` : ""}
       ${x.whitelisted ? `<div class="alert ok">Whitelisted: ${esc(x.whitelisted)}</div>` : ""}
+      ${pb ? `<div class="alert bad">🚫 Pre-blocked ${esc(pb.count)} request(s): ${esc(pb.reason)} · last ${ago(pb.last, d.now)}</div>` : ""}
+      ${x.lists?.lists?.length ? `<div class="alert">Listed on: ${x.lists.lists.map((l) => `<span class="b bad">${esc(l)}</span>`).join(" ")}</div>` : ""}
       ${r.likely_own_device ? `<div class="alert ok">This IP used a Home Assistant app user agent — it may be one of your own devices with an expired token.</div>` : ""}
 
       <div class="ct">Where</div>
@@ -328,18 +386,9 @@ class LoginAnalyserPanel extends HTMLElement {
         ${kv("Software", esc((sh.cpes || []).slice(0, 8).join(", ")))}
         ${kv("Known CVEs", esc((sh.vulns || []).slice(0, 12).join(", ")))}</table>` : ""}
 
-      <div class="ct">Activity</div>
-      <table class="kv">
-        ${kv("Failed attempts", esc(r.count))}${kv("First seen", esc(fmtTime(r.first_seen)))}${kv("Last seen", esc(fmtTime(r.last_seen)))}
-        ${kv("Times banned", esc(r.ban_count))}${kv("Successful logins", esc(x.success?.count || 0))}
-        ${kv("Methods", esc(top(r.methods).map(([k, n]) => `${k}×${n}`).join(", ")))}
-      </table>
-      <div class="ct">What they tried</div>
-      ${top(r.categories).map(([k, n]) => `<div>${esc(k)} <span class="muted">×${esc(n)}</span></div>`).join("")}
-      ${Object.keys(r.usernames || {}).length ? `<div class="ct">Usernames</div><div>${top(r.usernames, 50).map(([k, n]) => `<code class="chip">${esc(k)} ×${esc(n)}</code>`).join(" ")}</div>` : ""}
-      ${Object.keys(r.passwords || {}).length ? `<div class="ct">Passwords</div><div>${top(r.passwords, 50).map(([k, n]) => `<code class="chip">${esc(k)} ×${esc(n)}</code>`).join(" ")}</div>` : ""}
-      <div class="ct">User agents</div>${top(r.user_agents, 10).map(([k, n]) => `<div class="small"><code>${esc(k || "(none)")}</code> ×${esc(n)}</div>`).join("")}
-      <div class="ct">URLs requested</div>${top(r.paths, 40).map(([k, n]) => `<div class="small"><code class="path">${esc(k)}</code> ×${esc(n)}</div>`).join("")}
+      ${pb ? `<div class="ct">Pre-blocked requests</div>${top(pb.paths, 15).map(([k, n]) => `<div class="small"><code class="path">${esc(k)}</code> ×${esc(n)}</div>`).join("")}
+        ${top(pb.user_agents, 5).map(([k, n]) => `<div class="small muted"><code>${esc(k || "(no user agent)")}</code> ×${esc(n)}</div>`).join("")}` : ""}
+      ${x.record ? this._recordDetail(r, x) : ""}
 
       <div class="ct">Investigate elsewhere</div>
       <div class="links">
@@ -371,7 +420,7 @@ class LoginAnalyserPanel extends HTMLElement {
   _render() {
     const d = this._data;
     const s = d?.summary;
-    const tabs = [["attackers", "Attackers"], ["feed", "Live feed"], ["creds", "Credentials & stats"], ["bans", "Bans"], ["success", "Successful logins"]];
+    const tabs = [["attackers", "Attackers"], ["feed", "Live feed"], ["creds", "Credentials & stats"], ["bans", "Bans"], ["preblocked", "Pre-blocked"], ["success", "Successful logins"]];
     let body = "";
     if (this._error) body = `<div class="alert bad">${esc(this._error)}</div>`;
     else if (!d) body = `<div class="muted">Loading…</div>`;
@@ -385,7 +434,8 @@ class LoginAnalyserPanel extends HTMLElement {
           this._tab === "attackers" ? this._attackers(d) :
           this._tab === "feed" ? this._feed(d) :
           this._tab === "creds" ? this._creds(d) :
-          this._tab === "bans" ? this._bans(d) : this._success(d)}</div>`;
+          this._tab === "bans" ? this._bans(d) :
+          this._tab === "preblocked" ? this._preblocked(d) : this._success(d)}</div>`;
     }
 
     const focusFilter = this.shadowRoot.activeElement?.id === "filter";
@@ -425,6 +475,7 @@ class LoginAnalyserPanel extends HTMLElement {
     $("#refresh")?.addEventListener("click", () => this._load());
     $("#enableblocking")?.addEventListener("click", () => this._enableBlocking());
     $("#promotehttp")?.addEventListener("click", () => this._promoteHttp());
+    $("#refreshlists")?.addEventListener("click", (e) => { e.target.disabled = true; e.target.textContent = "Updating…"; this._action("refreshlists"); });
     $$(".tab").forEach((b) => b.addEventListener("click", () => { this._tab = b.dataset.tab; this._render(); }));
     $("#filter")?.addEventListener("input", (e) => { this._filter = e.target.value; this._render(); });
     $("#sort")?.addEventListener("change", (e) => { this._sort = e.target.value; this._render(); });

@@ -29,9 +29,24 @@ A custom integration that logs every failed login and unauthorised request to Ho
 - Never bans LAN/private IPs, IPs you have whitelisted (IP or CIDR), or IPs that logged in successfully in the last 30 days
 - Ban or unban from the panel, or with the `login_analyser.ban_ip` / `unban_ip` actions. Unbanning also removes the IP from `ip_bans.yaml`.
 
+**Pre-emptive blocking (blocklists and countries, off until you turn it on)**
+- Blocks known-bad IPs on their **first** request, before they can try a password. They get `403 Forbidden`.
+- Public blocklists, downloaded and refreshed automatically (every 12 h by default):
+  - [FireHOL level 1](https://iplists.firehol.org/?ipset=firehol_level1): hijacked and criminal networks, very few false positives. The safe choice.
+  - [Spamhaus DROP](https://www.spamhaus.org/blocklists/do-not-route-or-peer/), IPv4 and IPv6
+  - [blocklist.de](https://www.blocklist.de): IPs reported by fail2ban users in the last 48 hours
+  - [CINS Army](https://cinsscore.com/#list)
+  - [Tor exit nodes](https://check.torproject.org/torbulkexitlist)
+  - The [AbuseIPDB](https://www.abuseipdb.com) blacklist (needs your free API key; downloaded at most once a day to stay within the free plan)
+- A country rule: **only allow** the countries you choose (for example just `CY, GB`), or **block** the countries you choose. Country ranges come from [ipdeny.com](https://www.ipdeny.com) and are refreshed weekly.
+- Never blocked: LAN/private IPs, Tailscale/CGNAT (`100.64.0.0/10`), your whitelist, IPs that logged in successfully in the last 30 days, and webhooks (`/api/webhook/…`).
+- If a list can't be downloaded, the last good copy is used. If a country has never been downloaded, the country rule lets everything through rather than locking you out.
+- The **Pre-blocked** tab shows each blocked IP, why it was blocked, what it requested, and where it is. The IP detail view shows which lists an IP is on, even for normal attackers.
+- Turn it on under **Settings → Devices & services → Login Analyser → Configure → Pre-emptive blocking**.
+
 **In Home Assistant**
-- **Login Analyser** sidebar panel (admin only) with tiles, a 48-hour chart, and tabs for Attackers, Live feed, Credentials & stats, Bans and Successful logins
-- Sensors: failed attempts (24h), attacking IPs (24h), active bans, last attacker (with location and ISP as attributes), last attempt time, top country
+- **Login Analyser** sidebar panel (admin only) with tiles, a 48-hour chart, and tabs for Attackers, Live feed, Credentials & stats, Bans, Pre-blocked and Successful logins
+- Sensors: failed attempts (24h), attacking IPs (24h), active bans, last attacker (with location and ISP as attributes), last attempt time, top country, pre-blocked requests (24h)
 - Events `login_analyser_attempt`, `login_analyser_ban` and `login_analyser_unban` to use in your own automations
 - Replaces HA's vague "Login attempt failed" notification with a detailed one
 - Optional push notification to your phone, at most one per IP per hour (bans always notify)
@@ -71,6 +86,7 @@ To clear permanent bans, delete the IP's line from `/config/ip_bans.yaml` and re
 - **Most of what you see is automated scanners, not a person.** Bots crawl the whole IPv4 internet looking for WordPress, Joomla and router exploits. Your HA answers them with 401, and HA counts each 401 as a failed login. That is where those notifications come from.
 - **Nabu Casa (Home Assistant Cloud) doesn't hide you.** It means you don't need to open a port on your router, but every `xxxx.ui.nabu.casa` address gets a security certificate, and certificates are listed in public logs that scanners read. Bots will still find it, and Home Assistant sees their real IPs through the Nabu Casa connection. To find out which way an attacker got in, open a request in the panel and look at **Full URL**: a `…ui.nabu.casa` address means Nabu Casa, your IP with `:8123` means a port is open on your router.
 - Only a private connection such as Tailscale or WireGuard, or a reverse proxy with an allow-list, keeps scanners out completely. If you rarely need remote access, you can switch it off under Settings → Home Assistant Cloud → Remote access. Whatever you use, turn on **multi-factor authentication** for every user (Profile → Security).
+- **Before you use "only allow these countries"**, think about what needs to reach Home Assistant from outside: your phone abroad (it stays allowed for 30 days after a successful login from that IP, but a new hotel or roaming IP will be blocked until you whitelist it or switch the rule off), and Alexa or Google Assistant if you link them without Nabu Casa. Webhooks are always let through. A country rule works on where an IP range is registered, which is usually, but not always, where the user is.
 - HA's own security filter rejects some exploit requests (path traversal, SQL injection, `<script>` in the URL) with a 400 before any login check runs. Those are already blocked, so they never show up as failed logins or in this panel.
 - Only the IP is sent to ip-api.com, Shodan and AbuseIPDB. ip-api.com's free tier is plain HTTP and limited to 45 lookups a minute. Results are cached for 7 days.
 - Captured passwords are stored in plain text in `/config/.storage/login_analyser.data`, together with the rest of the history. Turn off **Record passwords tried** if you don't want that.

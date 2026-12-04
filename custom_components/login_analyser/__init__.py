@@ -56,6 +56,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: LoginAnalyserConfigEntry
 
 
 async def _async_options_updated(hass: HomeAssistant, entry: LoginAnalyserConfigEntry) -> None:
+    entry.runtime_data.prefilter.options_changed()
     entry.runtime_data.reapply_bans()
 
 
@@ -79,7 +80,7 @@ async def _register_panel(hass: HomeAssistant) -> None:
         hass.data[f"{DOMAIN}_static"] = True
     if PANEL_URL in hass.data.get("frontend_panels", {}):
         return
-    version = "1.0.0"
+    version = "1.1.0"
     await panel_custom.async_register_panel(
         hass,
         frontend_url_path=PANEL_URL,
@@ -106,6 +107,7 @@ def _register_websocket(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_ban)
     websocket_api.async_register_command(hass, ws_unban)
     websocket_api.async_register_command(hass, ws_enrich)
+    websocket_api.async_register_command(hass, ws_refresh_lists)
 
 
 @websocket_api.websocket_command(
@@ -134,6 +136,8 @@ def ws_ip(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: 
             "success": analyser.successes.get(msg["ip"]),
             "whitelisted": analyser.whitelist_reason(msg["ip"]),
             "events": analyser.ip_events(msg["ip"]),
+            "preblock": analyser.prefilter.hits.get(msg["ip"]),
+            "lists": analyser.prefilter.lookup(msg["ip"]),
         },
     )
 
@@ -165,7 +169,22 @@ async def ws_unban(hass: HomeAssistant, connection: websocket_api.ActiveConnecti
 @websocket_api.require_admin
 @websocket_api.async_response
 async def ws_enrich(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
-    connection.send_result(msg["id"], await _get(hass).async_enrich(msg["ip"], force=True))
+    analyser = _get(hass)
+    if msg["ip"] not in analyser.ips and msg["ip"] in analyser.prefilter.hits:
+        result = await analyser.prefilter.async_enrich(msg["ip"])
+        analyser.changed()
+    else:
+        result = await analyser.async_enrich(msg["ip"], force=True)
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command({vol.Required("type"): "login_analyser/refresh_lists"})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_refresh_lists(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    pf = _get(hass).prefilter
+    await pf.async_refresh_now()
+    connection.send_result(msg["id"], pf.status())
 
 
 # ------------------------------------------------------------------ services

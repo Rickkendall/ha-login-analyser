@@ -53,6 +53,7 @@ from .const import (
     STORAGE_VERSION,
 )
 from .enrich import enrich_ip, is_public
+from .prefilter import Prefilter
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -91,6 +92,7 @@ class LoginAnalyser:
         self._last_notify: dict[str, float] = {}
         self._unsubs: list[Any] = []
         self.ban_backend_available = False
+        self.prefilter = Prefilter(self)
 
     # ------------------------------------------------------------------ options
     def opt(self, key: str) -> Any:
@@ -103,6 +105,7 @@ class LoginAnalyser:
         self.ips = data.get("ips", {})
         self.bans = data.get("bans", {})
         self.successes = data.get("successes", {})
+        await self.prefilter.async_load(data.get("prefilter"))
         self._purge()
         await self._async_import_ha_file_bans()
         self.reapply_bans()
@@ -114,6 +117,8 @@ class LoginAnalyser:
         for unsub in self._unsubs:
             unsub()
         self._unsubs.clear()
+        await self.prefilter.async_unload()
+        Prefilter.uninstall(self._ban_manager())
         await self._store.async_save(self._data())
 
     def _data(self) -> dict[str, Any]:
@@ -122,6 +127,7 @@ class LoginAnalyser:
             "ips": self.ips,
             "bans": self.bans,
             "successes": self.successes,
+            "prefilter": self.prefilter.data(),
         }
 
     def _save(self) -> None:
@@ -130,6 +136,9 @@ class LoginAnalyser:
     def _changed(self) -> None:
         self._save()
         async_dispatcher_send(self.hass, SIGNAL_UPDATE)
+
+    def changed(self) -> None:
+        self._changed()
 
     # ----------------------------------------------------------- known users
     def _known_usernames(self) -> set[str]:
@@ -450,7 +459,8 @@ class LoginAnalyser:
             self.ban_backend_available = False
             return False
         self.ban_backend_available = True
-        if addr not in mgr.ip_bans_lookup:
+        self.prefilter.install(mgr)
+        if addr not in mgr.ip_bans_lookup.keys():  # noqa: SIM118 - real bans only, not blocklists
             mgr.ip_bans_lookup[addr] = IpBan(addr)
         return True
 
@@ -484,6 +494,7 @@ class LoginAnalyser:
             )
         else:
             self.ban_backend_available = True
+            self.prefilter.install(self._ban_manager())
             persistent_notification.async_dismiss(self.hass, f"{NOTIFICATION_ID}_setup")
 
     def ban(self, ip: str, *, reason: str, minutes: int | None = None, permanent: bool = False) -> dict[str, Any]:
@@ -585,7 +596,10 @@ class LoginAnalyser:
         for ip, ban in self.bans.items():
             if not ban.get("expires") or ban["expires"] > now:
                 ban["enforced"] = self._apply_ban(ip)
-        if expired:
+        self.prefilter.install(self._ban_manager())
+        self.prefilter.tick()
+        if expired or self.prefilter.dirty:
+            self.prefilter.dirty = False
             self._changed()
         if int(now) % 3600 < 60:
             self._purge()
@@ -600,6 +614,7 @@ class LoginAnalyser:
         ]
         for ip in stale:
             self.ips.pop(ip, None)
+        self.prefilter.purge(self.opt(CONF_RETENTION_DAYS))
 
     # ----------------------------------------------------------- notifications
     async def _async_notify(self, ip: str, event: dict[str, Any]) -> None:
@@ -702,6 +717,7 @@ class LoginAnalyser:
             "top_passwords": passwords.most_common(25),
             "top_categories": categories.most_common(15),
             "last_event": last,
+            "preblocked": self.prefilter.summary(),
         }
 
     def snapshot(self, event_limit: int = 1000) -> dict[str, Any]:
@@ -714,6 +730,8 @@ class LoginAnalyser:
             "successes": self.successes,
             "events": self.events[-event_limit:],
             "options": options,
+            "preblock_hits": self.prefilter.hits,
+            "prefilter": self.prefilter.status(),
             "now": _now(),
         }
 

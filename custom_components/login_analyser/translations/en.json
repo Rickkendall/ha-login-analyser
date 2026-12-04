@@ -41,11 +41,33 @@
           "notify_service": "e.g. notify.mobile_app_your_phone. Max one message per IP per hour (bans always notify).",
           "replace_builtin_notification": "Swap the generic notification for a detailed one.",
           "retention_days": "Days of history to keep."
+        },
+        "sections": {
+          "pre_emptive_blocking": {
+            "name": "Pre-emptive blocking (blocklists and countries)",
+            "description": "Blocks requests from known-bad IPs and unwanted countries before they can even try to log in. LAN IPs, whitelisted IPs, IPs that logged in successfully in the last 30 days and webhooks (/api/webhook/...) are never blocked.",
+            "data": {
+              "blocklists": "Public blocklists",
+              "country_mode": "Country rule",
+              "countries": "Countries",
+              "list_refresh_hours": "Refresh lists every"
+            },
+            "data_description": {
+              "blocklists": "Downloaded and kept up to date automatically. FireHOL level 1 is the safe choice; blocklist.de and CINS catch more scanners but may occasionally list a shared IP.",
+              "country_mode": "'Only allow' is the strongest option. Anything that must reach Home Assistant from abroad (Alexa/Google without Nabu Casa, a travelling phone) needs its IP whitelisted first. Countries are worked out from IP registration data (ipdeny.com).",
+              "countries": "Two-letter codes, e.g. CY, GB, GR.",
+              "list_refresh_hours": "Country ranges refresh weekly; the AbuseIPDB list at most once a day (free plan limit)."
+            }
+          }
         }
       }
     },
     "abort": {
       "single_instance_allowed": "Login Analyser is already set up."
+    },
+    "error": {
+      "invalid_countries": "Countries must be two-letter codes such as CY, GB, GR.",
+      "no_countries": "Enter at least one country, or set the country rule to Off."
     }
   },
   "options": {
@@ -89,8 +111,30 @@
           "notify_service": "e.g. notify.mobile_app_your_phone. Max one message per IP per hour (bans always notify).",
           "replace_builtin_notification": "Swap the generic notification for a detailed one.",
           "retention_days": "Days of history to keep."
+        },
+        "sections": {
+          "pre_emptive_blocking": {
+            "name": "Pre-emptive blocking (blocklists and countries)",
+            "description": "Blocks requests from known-bad IPs and unwanted countries before they can even try to log in. LAN IPs, whitelisted IPs, IPs that logged in successfully in the last 30 days and webhooks (/api/webhook/...) are never blocked.",
+            "data": {
+              "blocklists": "Public blocklists",
+              "country_mode": "Country rule",
+              "countries": "Countries",
+              "list_refresh_hours": "Refresh lists every"
+            },
+            "data_description": {
+              "blocklists": "Downloaded and kept up to date automatically. FireHOL level 1 is the safe choice; blocklist.de and CINS catch more scanners but may occasionally list a shared IP.",
+              "country_mode": "'Only allow' is the strongest option. Anything that must reach Home Assistant from abroad (Alexa/Google without Nabu Casa, a travelling phone) needs its IP whitelisted first. Countries are worked out from IP registration data (ipdeny.com).",
+              "countries": "Two-letter codes, e.g. CY, GB, GR.",
+              "list_refresh_hours": "Country ranges refresh weekly; the AbuseIPDB list at most once a day (free plan limit)."
+            }
+          }
         }
       }
+    },
+    "error": {
+      "invalid_countries": "Countries must be two-letter codes such as CY, GB, GR.",
+      "no_countries": "Enter at least one country, or set the country rule to Off."
     }
   },
   "entity": {
@@ -115,6 +159,9 @@
       },
       "top_country": {
         "name": "Top attacking country"
+      },
+      "preblocked_24h": {
+        "name": "Pre-blocked requests (24h)"
       }
     }
   },

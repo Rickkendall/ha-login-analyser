@@ -36,6 +36,16 @@ CONF_ABUSEIPDB_KEY: Final = "abuseipdb_api_key"
 CONF_NOTIFY_SERVICE: Final = "notify_service"
 CONF_REPLACE_NOTIFICATION: Final = "replace_builtin_notification"
 CONF_RETENTION_DAYS: Final = "retention_days"
+CONF_BLOCKLISTS: Final = "blocklists"
+CONF_COUNTRY_MODE: Final = "country_mode"
+CONF_COUNTRIES: Final = "countries"
+CONF_LIST_REFRESH_HOURS: Final = "list_refresh_hours"
+
+COUNTRY_MODE_OFF: Final = "off"
+COUNTRY_MODE_ALLOW: Final = "allow"
+COUNTRY_MODE_BLOCK: Final = "block"
+
+SECTION_PREFILTER: Final = "pre_emptive_blocking"
 
 DEFAULTS: Final = {
     CONF_BAN_ENABLED: True,
@@ -55,7 +65,14 @@ DEFAULTS: Final = {
     CONF_NOTIFY_SERVICE: "",
     CONF_REPLACE_NOTIFICATION: True,
     CONF_RETENTION_DAYS: 90,
+    # Pre-emptive blocking is off until you choose lists / countries.
+    CONF_BLOCKLISTS: [],
+    CONF_COUNTRY_MODE: COUNTRY_MODE_OFF,
+    CONF_COUNTRIES: "",
+    CONF_LIST_REFRESH_HOURS: 12,
 }
+
+PREFILTER_KEYS: Final = (CONF_BLOCKLISTS, CONF_COUNTRY_MODE, CONF_COUNTRIES, CONF_LIST_REFRESH_HOURS)
 
 MAX_EVENTS: Final = 10000
 MAX_EVENTS_PER_IP: Final = 500

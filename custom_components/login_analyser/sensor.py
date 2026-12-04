@@ -121,6 +121,18 @@ SENSORS: tuple[LASensorDescription, ...] = (
         value_fn=lambda a: (a.summary()["top_countries"] or [[None]])[0][0],
         attrs_fn=lambda a: {"countries": dict(a.summary()["top_countries"])},
     ),
+    LASensorDescription(
+        key="preblocked_24h",
+        translation_key="preblocked_24h",
+        icon="mdi:shield-check",
+        native_unit_of_measurement="requests",
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda a: a.prefilter.summary()["requests_24h"],
+        attrs_fn=lambda a: {
+            "ips_24h": a.prefilter.summary()["ips_24h"],
+            "active": a.prefilter.active,
+        },
+    ),
 )
 
 

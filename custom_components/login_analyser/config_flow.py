@@ -11,17 +11,22 @@ except ImportError:  # pragma: no cover
 
 from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
 from homeassistant.core import callback
+from homeassistant.data_entry_flow import section
 from homeassistant.helpers import selector
 
 from .const import (
     CONF_ABUSEIPDB_KEY,
     CONF_BAN_ENABLED,
     CONF_BAN_TIME,
+    CONF_BLOCKLISTS,
     CONF_CAPTURE_PASSWORDS,
+    CONF_COUNTRIES,
+    CONF_COUNTRY_MODE,
     CONF_ESCALATE,
     CONF_FIND_TIME,
     CONF_GEOIP,
     CONF_INSTANT_BAN_PROBES,
+    CONF_LIST_REFRESH_HOURS,
     CONF_MAX_ATTEMPTS,
     CONF_NOTIFY_SERVICE,
     CONF_PERMANENT_AFTER,
@@ -31,9 +36,15 @@ from .const import (
     CONF_WHITELIST,
     CONF_WHITELIST_PRIVATE,
     CONF_WHITELIST_SUCCESS,
+    COUNTRY_MODE_ALLOW,
+    COUNTRY_MODE_BLOCK,
+    COUNTRY_MODE_OFF,
     DEFAULTS,
     DOMAIN,
+    PREFILTER_KEYS,
+    SECTION_PREFILTER,
 )
+from .prefilter import SOURCES, parse_countries
 
 
 def _num(lo: int, hi: int, unit: str | None = None) -> selector.NumberSelector:
@@ -70,15 +81,74 @@ def _schema(cur: dict[str, Any]) -> vol.Schema:
             vol.Optional(CONF_NOTIFY_SERVICE, default=d(CONF_NOTIFY_SERVICE)): str,
             vol.Required(CONF_REPLACE_NOTIFICATION, default=d(CONF_REPLACE_NOTIFICATION)): bool,
             vol.Required(CONF_RETENTION_DAYS, default=d(CONF_RETENTION_DAYS)): _num(1, 3650, "days"),
+            vol.Required(SECTION_PREFILTER): section(
+                vol.Schema(
+                    {
+                        vol.Optional(CONF_BLOCKLISTS, default=list(d(CONF_BLOCKLISTS))): selector.SelectSelector(
+                            selector.SelectSelectorConfig(
+                                options=[
+                                    selector.SelectOptionDict(value=k, label=f"{v['label']} – {v['info']}")
+                                    for k, v in SOURCES.items()
+                                ],
+                                multiple=True,
+                                mode=selector.SelectSelectorMode.LIST,
+                            )
+                        ),
+                        vol.Required(CONF_COUNTRY_MODE, default=d(CONF_COUNTRY_MODE)): selector.SelectSelector(
+                            selector.SelectSelectorConfig(
+                                options=[
+                                    selector.SelectOptionDict(value=COUNTRY_MODE_OFF, label="Off"),
+                                    selector.SelectOptionDict(
+                                        value=COUNTRY_MODE_ALLOW, label="Only allow the countries below"
+                                    ),
+                                    selector.SelectOptionDict(value=COUNTRY_MODE_BLOCK, label="Block the countries below"),
+                                ],
+                                mode=selector.SelectSelectorMode.DROPDOWN,
+                            )
+                        ),
+                        vol.Optional(CONF_COUNTRIES, default=d(CONF_COUNTRIES)): str,
+                        vol.Required(CONF_LIST_REFRESH_HOURS, default=d(CONF_LIST_REFRESH_HOURS)): _num(
+                            1, 168, "h"
+                        ),
+                    }
+                ),
+                {"collapsed": not (cur.get(CONF_BLOCKLISTS) or cur.get(CONF_COUNTRY_MODE, COUNTRY_MODE_OFF) != COUNTRY_MODE_OFF)},
+            ),
         }
     )
 
 
+def _validate(data: dict[str, Any]) -> dict[str, str]:
+    codes, bad = parse_countries(data.get(CONF_COUNTRIES))
+    if bad:
+        return {"base": "invalid_countries"}
+    if data.get(CONF_COUNTRY_MODE, COUNTRY_MODE_OFF) != COUNTRY_MODE_OFF and not codes:
+        return {"base": "no_countries"}
+    return {}
+
+
 def _clean(user_input: dict[str, Any]) -> dict[str, Any]:
     out = dict(user_input)
-    for key in (CONF_MAX_ATTEMPTS, CONF_FIND_TIME, CONF_BAN_TIME, CONF_PERMANENT_AFTER, CONF_RETENTION_DAYS):
+    out.update(out.pop(SECTION_PREFILTER, None) or {})
+    for key in PREFILTER_KEYS:
+        out.setdefault(key, DEFAULTS[key])
+    for key in (
+        CONF_MAX_ATTEMPTS,
+        CONF_FIND_TIME,
+        CONF_BAN_TIME,
+        CONF_PERMANENT_AFTER,
+        CONF_RETENTION_DAYS,
+        CONF_LIST_REFRESH_HOURS,
+    ):
         out[key] = int(out[key])
+    out[CONF_BLOCKLISTS] = [k for k in out[CONF_BLOCKLISTS] if k in SOURCES]
+    out[CONF_COUNTRIES] = (out[CONF_COUNTRIES] or "").strip()
     return out
+
+
+def _finalise(data: dict[str, Any]) -> dict[str, Any]:
+    """Normalise country codes once the input has been validated."""
+    return {**data, CONF_COUNTRIES: ", ".join(parse_countries(data[CONF_COUNTRIES])[0])}
 
 
 class LoginAnalyserConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -87,9 +157,13 @@ class LoginAnalyserConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if self._async_current_entries():
             return self.async_abort(reason="single_instance_allowed")
+        errors: dict[str, str] = {}
+        data: dict[str, Any] = {}
         if user_input is not None:
-            return self.async_create_entry(title="Login Analyser", data={}, options=_clean(user_input))
-        return self.async_show_form(step_id="user", data_schema=_schema({}))
+            data = _clean(user_input)
+            if not (errors := _validate(data)):
+                return self.async_create_entry(title="Login Analyser", data={}, options=_finalise(data))
+        return self.async_show_form(step_id="user", data_schema=_schema(data), errors=errors)
 
     @staticmethod
     @callback
@@ -99,6 +173,10 @@ class LoginAnalyserConfigFlow(ConfigFlow, domain=DOMAIN):
 
 class LoginAnalyserOptionsFlow(OptionsFlow):
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        errors: dict[str, str] = {}
+        data: dict[str, Any] = dict(self.config_entry.options)
         if user_input is not None:
-            return self.async_create_entry(data=_clean(user_input))
-        return self.async_show_form(step_id="init", data_schema=_schema(dict(self.config_entry.options)))
+            data = _clean(user_input)
+            if not (errors := _validate(data)):
+                return self.async_create_entry(data=_finalise(data))
+        return self.async_show_form(step_id="init", data_schema=_schema(data), errors=errors)
