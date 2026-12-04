@@ -1,6 +1,9 @@
 {
   "domain": "login_analyser",
   "name": "Login Analyser",
+  "after_dependencies": [
+    "cloud"
+  ],
   "codeowners": [
     "@Rickkendall"
   ],
