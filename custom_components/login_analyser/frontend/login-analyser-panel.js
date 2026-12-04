@@ -1,4 +1,6 @@
 // Login Analyser panel for Home Assistant.
+import { WORLD_PATH } from "./world.js";
+
 // Everything shown here can be attacker-controlled (paths, user agents,
 // usernames, passwords, headers) so EVERY dynamic value goes through esc().
 
@@ -31,6 +33,9 @@ class LoginAnalyserPanel extends HTMLElement {
     this._detail = null;
     this._data = null;
     this._error = null;
+    this._security = null;
+    this._exposure = null;
+    this._busy = {};
   }
 
   set hass(hass) {
@@ -82,6 +87,43 @@ class LoginAnalyserPanel extends HTMLElement {
       alert(`Failed: ${e.message || e}`);
     }
     await this._load();
+  }
+
+  async _loadSecurity() {
+    this._busy.security = true;
+    this._render();
+    try {
+      this._security = (await this._ws({ type: "login_analyser/security" })) || [];
+    } catch (e) {
+      this._security = [{ status: "bad", title: "Security check failed", detail: e.message || String(e) }];
+    }
+    this._busy.security = false;
+    this._render();
+  }
+
+  async _loadExposure() {
+    this._busy.exposure = true;
+    this._render();
+    try {
+      this._exposure = await this._ws({ type: "login_analyser/exposure" });
+    } catch (e) {
+      this._exposure = { status: "info", title: "Port check failed", detail: e.message || String(e) };
+    }
+    this._busy.exposure = false;
+    this._render();
+  }
+
+  async _sendSummary() {
+    this._busy.summary = true;
+    this._render();
+    try {
+      await this._hass.callService("login_analyser", "send_summary", {});
+      this._summarySent = Date.now() / 1000;
+    } catch (e) {
+      alert(`Could not send: ${e.message || e}`);
+    }
+    this._busy.summary = false;
+    this._render();
   }
 
   // HA 2026.11+: HTTP settings live in Settings > System > Network and are
@@ -305,6 +347,73 @@ class LoginAnalyserPanel extends HTMLElement {
         <tbody>${body || `<tr><td colspan="6" class="muted">Nothing pre-blocked yet.</td></tr>`}</tbody></table></div>`;
   }
 
+  _map(d) {
+    const W = 720, H = 300;
+    const pt = (lat, lon) => [((lon + 180) * 2).toFixed(1), ((90 - Math.max(lat, -60)) * 2).toFixed(1)];
+    const sevColor = (s) => (s >= 5 ? "var(--bad)" : s >= 4 ? "#f26b00" : s >= 3 ? "var(--warn)" : "var(--secondary-text-color)");
+    const dots = [];
+    const seen = new Set();
+    for (const [ip, r] of Object.entries(d.ips)) {
+      const g = r.enrichment?.geo;
+      if (g?.lat == null || g?.lon == null) continue;
+      seen.add(ip);
+      const [x, y] = pt(g.lat, g.lon);
+      const rad = Math.min(12, 2.5 + Math.sqrt(r.count || 1));
+      const banned = !!d.bans[ip];
+      dots.push(`<circle class="dot" data-ip="${esc(ip)}" cx="${x}" cy="${y}" r="${rad.toFixed(1)}" fill="${sevColor(r.max_severity)}"
+        stroke="${banned ? "var(--primary-text-color)" : "none"}" stroke-width="1"><title>${esc(ip)} · ${esc([g.city, g.country].filter(Boolean).join(", "))} · ${esc(r.count)} attempt(s)${banned ? " · banned" : ""}</title></circle>`);
+    }
+    for (const [ip, r] of Object.entries(d.preblock_hits || {})) {
+      const g = r.enrichment?.geo;
+      if (seen.has(ip) || g?.lat == null || g?.lon == null) continue;
+      const [x, y] = pt(g.lat, g.lon);
+      dots.push(`<rect class="dot" data-ip="${esc(ip)}" x="${(x - 2.5).toFixed(1)}" y="${(y - 2.5).toFixed(1)}" width="5" height="5" fill="var(--primary-color)" opacity=".7"><title>${esc(ip)} · ${esc([g.city, g.country].filter(Boolean).join(", "))} · pre-blocked ${esc(r.count)}×</title></rect>`);
+    }
+    const s = d.summary;
+    return `<div class="card">
+      <svg class="map" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Map of attacker locations">
+        <path d="${WORLD_PATH}" fill="var(--secondary-background-color)" stroke="var(--divider-color)" stroke-width=".5"/>
+        ${dots.join("")}
+      </svg>
+      <div class="legend small muted">
+        <span><i style="background:var(--bad)"></i>severe</span><span><i style="background:#f26b00"></i>high</span>
+        <span><i style="background:var(--warn)"></i>medium</span><span><i style="background:var(--secondary-text-color)"></i>low</span>
+        <span><i class="ring"></i>banned</span><span><i class="sq"></i>pre-blocked</span>
+        <span>Bigger dot = more attempts. Locations are city-level and approximate. Click a dot for details.</span>
+      </div>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <div class="card half"><div class="ct">Countries (all time)</div><table class="kv">${s.top_countries.map(([k, n]) => `<tr><td>${flag(k)} ${esc(k)}</td><td class="num">${esc(n)}</td></tr>`).join("") || "<tr><td class='muted'>—</td></tr>"}</table></div>
+    </div>`;
+  }
+
+  _securityView(d) {
+    const icon = { ok: "✅", warn: "⚠️", bad: "⛔", info: "ℹ️" };
+    const item = (c) => `<div class="check ${esc(c.status)}"><div class="ci">${icon[c.status] || "•"}</div><div>
+      <div class="ctitle">${esc(c.title)}</div>${c.detail ? `<div class="small">${esc(c.detail)}</div>` : ""}
+      ${c.fix ? `<div class="small fix">👉 ${esc(c.fix)}</div>` : ""}</div></div>`;
+    const checks = this._security;
+    if (!checks && !this._busy.security) { this._busy.security = true; setTimeout(() => this._loadSecurity(), 0); }
+    const reports = (d.abuse_reports || []).slice().reverse();
+    return `<div class="toolbar"><button id="rerunsec" ${this._busy.security ? "disabled" : ""}>${this._busy.security ? "Checking…" : "Run checks again"}</button>
+        <button id="sendsummary" ${this._busy.summary ? "disabled" : ""}>${this._busy.summary ? "Sending…" : "Send weekly summary now"}</button>
+        ${this._summarySent ? `<span class="muted small" style="align-self:center">Sent ${ago(this._summarySent)}. Check your notifications.</span>` : ""}</div>
+      ${checks ? checks.map(item).join("") : `<div class="muted">Checking…</div>`}
+      <div class="card" style="margin-top:12px"><div class="ct">Open ports on your internet connection</div>
+        <p class="small muted">Asks api.ipify.org for your public IP, then looks it up on Shodan InternetDB (what internet scanners have seen open). Only runs when you press the button.</p>
+        ${this._exposure ? item(this._exposure) : ""}
+        <button id="exposure" ${this._busy.exposure ? "disabled" : ""}>${this._busy.exposure ? "Checking…" : this._exposure ? "Check again" : "Check open ports"}</button>
+      </div>
+      <div class="card" style="margin-top:12px"><div class="ct">AbuseIPDB reports ${d.abuse_reporting ? `<span class="b ok">on</span>` : `<span class="b">off</span>`}</div>
+        ${d.abuse_reporting ? "" : `<p class="small muted">Turn on "Report banned attackers to AbuseIPDB" in the integration options (needs a free API key) so your bans warn other people too.</p>`}
+        ${reports.length ? `<div class="tablewrap"><table class="list"><thead><tr><th>When</th><th>IP</th><th>Result</th><th>Sent</th></tr></thead><tbody>
+          ${reports.slice(0, 100).map((r) => `<tr data-ip="${esc(r.ip)}"><td class="nowrap">${esc(fmtTime(r.ts))}</td><td><code>${esc(r.ip)}</code></td>
+            <td>${r.ok ? `✅ reported${r.score != null ? ` · score now ${esc(r.score)}%` : ""}` : `<span class="badt">❌ ${esc(r.error)}</span>`}</td>
+            <td class="small">categories ${esc((r.categories || []).join(", "))}<div class="muted">${esc(r.comment)}</div></td></tr>`).join("")}
+        </tbody></table></div>` : `<div class="muted small">No reports sent yet.</div>`}
+      </div>`;
+  }
+
   _success(d) {
     const rows = Object.entries(d.successes).sort((a, b) => b[1].last - a[1].last);
     return `<p class="muted">IPs that logged in successfully. These are trusted (never auto-banned) for 30 days if that option is on. Anything here you don't recognise is a red flag.</p>
@@ -362,6 +471,7 @@ class LoginAnalyserPanel extends HTMLElement {
       ${ban ? `<div class="alert bad">⛔ Banned: ${esc(ban.reason)} — ${ban.expires ? "until " + esc(fmtTime(ban.expires)) : "permanently"}${ban.enforced ? "" : " — <b>NOT enforced</b> (see setup)"}</div>` : ""}
       ${x.whitelisted ? `<div class="alert ok">Whitelisted: ${esc(x.whitelisted)}</div>` : ""}
       ${pb ? `<div class="alert bad">🚫 Pre-blocked ${esc(pb.count)} request(s): ${esc(pb.reason)} · last ${ago(pb.last, d.now)}</div>` : ""}
+      ${(x.reports || []).filter((r) => r.ok).length ? `<div class="alert ok">📣 Reported to AbuseIPDB ${esc(fmtTime(x.reports.filter((r) => r.ok).slice(-1)[0].ts))}</div>` : ""}
       ${x.lists?.lists?.length ? `<div class="alert">Listed on: ${x.lists.lists.map((l) => `<span class="b bad">${esc(l)}</span>`).join(" ")}</div>` : ""}
       ${r.likely_own_device ? `<div class="alert ok">This IP used a Home Assistant app user agent — it may be one of your own devices with an expired token.</div>` : ""}
 
@@ -420,7 +530,7 @@ class LoginAnalyserPanel extends HTMLElement {
   _render() {
     const d = this._data;
     const s = d?.summary;
-    const tabs = [["attackers", "Attackers"], ["feed", "Live feed"], ["creds", "Credentials & stats"], ["bans", "Bans"], ["preblocked", "Pre-blocked"], ["success", "Successful logins"]];
+    const tabs = [["attackers", "Attackers"], ["feed", "Live feed"], ["creds", "Credentials & stats"], ["bans", "Bans"], ["preblocked", "Pre-blocked"], ["map", "Map"], ["security", "Security check"], ["success", "Successful logins"]];
     let body = "";
     if (this._error) body = `<div class="alert bad">${esc(this._error)}</div>`;
     else if (!d) body = `<div class="muted">Loading…</div>`;
@@ -435,7 +545,9 @@ class LoginAnalyserPanel extends HTMLElement {
           this._tab === "feed" ? this._feed(d) :
           this._tab === "creds" ? this._creds(d) :
           this._tab === "bans" ? this._bans(d) :
-          this._tab === "preblocked" ? this._preblocked(d) : this._success(d)}</div>`;
+          this._tab === "preblocked" ? this._preblocked(d) :
+          this._tab === "map" ? this._map(d) :
+          this._tab === "security" ? this._securityView(d) : this._success(d)}</div>`;
     }
 
     const focusFilter = this.shadowRoot.activeElement?.id === "filter";
@@ -472,13 +584,17 @@ class LoginAnalyserPanel extends HTMLElement {
   _bind() {
     const $ = (sel) => this.shadowRoot.querySelector(sel);
     const $$ = (sel) => this.shadowRoot.querySelectorAll(sel);
-    $("#refresh")?.addEventListener("click", () => this._load());
+    $("#refresh")?.addEventListener("click", () => { if (this._tab === "security") this._security = null; this._load(); });
     $("#enableblocking")?.addEventListener("click", () => this._enableBlocking());
     $("#promotehttp")?.addEventListener("click", () => this._promoteHttp());
     $("#refreshlists")?.addEventListener("click", (e) => { e.target.disabled = true; e.target.textContent = "Updating…"; this._action("refreshlists"); });
     $$(".tab").forEach((b) => b.addEventListener("click", () => { this._tab = b.dataset.tab; this._render(); }));
     $("#filter")?.addEventListener("input", (e) => { this._filter = e.target.value; this._render(); });
     $("#sort")?.addEventListener("change", (e) => { this._sort = e.target.value; this._render(); });
+    $$(".dot[data-ip]").forEach((el) => el.addEventListener("click", () => this._open(el.getAttribute("data-ip"))));
+    $("#rerunsec")?.addEventListener("click", () => this._loadSecurity());
+    $("#exposure")?.addEventListener("click", () => this._loadExposure());
+    $("#sendsummary")?.addEventListener("click", () => this._sendSummary());
     $$("tr[data-ip]").forEach((tr) => tr.addEventListener("click", (ev) => {
       if (ev.target.closest("button")) return;
       this._open(tr.dataset.ip);
@@ -568,6 +684,20 @@ code.path { color: var(--primary-text-color); }
 .row { display:flex; gap:12px; flex-wrap:wrap; margin-bottom:12px; }
 .half { flex:1; min-width:260px; }
 .links a { margin-right:10px; color: var(--primary-color); }
+svg.map { width:100%; height:auto; display:block; }
+svg.map .dot { cursor:pointer; opacity:.85; }
+svg.map .dot:hover { opacity:1; }
+.legend { display:flex; flex-wrap:wrap; gap:12px; margin-top:6px; align-items:center; }
+.legend i { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:4px; vertical-align:middle; }
+.legend i.ring { border:1.5px solid var(--primary-text-color); background:none; width:7px; height:7px; }
+.legend i.sq { border-radius:1px; background: var(--primary-color); }
+.check { display:flex; gap:10px; padding:10px 12px; border-radius:10px; margin:6px 0; background: var(--card-background-color); border:1px solid var(--divider-color); }
+.check.bad { border-color: var(--bad); background: color-mix(in srgb, var(--bad) 8%, var(--card-background-color)); }
+.check.warn { border-color: var(--warn); }
+.check .ci { font-size:18px; }
+.check .ctitle { font-weight:500; margin-bottom:2px; }
+.check .fix { margin-top:4px; }
+button[disabled] { opacity:.6; cursor:default; }
 details.ev { border-bottom:1px solid var(--divider-color); padding:6px 0; }
 details.ev summary { cursor:pointer; font-size:13px; }
 details.ev table { margin-top:6px; }

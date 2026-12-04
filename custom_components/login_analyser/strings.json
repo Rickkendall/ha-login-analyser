@@ -21,7 +21,9 @@
           "abuseipdb_api_key": "AbuseIPDB API key (optional)",
           "notify_service": "Push notification service (optional)",
           "replace_builtin_notification": "Replace HA's 'Login attempt failed' notification",
-          "retention_days": "Keep history for"
+          "retention_days": "Keep history for",
+          "abuseipdb_report": "Report banned attackers to AbuseIPDB",
+          "weekly_summary": "Weekly summary"
         },
         "data_description": {
           "ban_enabled": "Ban IPs that fail too often or send exploit probes.",
@@ -40,7 +42,9 @@
           "abuseipdb_api_key": "Free key from abuseipdb.com gives an abuse confidence score and report count.",
           "notify_service": "e.g. notify.mobile_app_your_phone. Max one message per IP per hour (bans always notify).",
           "replace_builtin_notification": "Swap the generic notification for a detailed one.",
-          "retention_days": "Days of history to keep."
+          "retention_days": "Days of history to keep.",
+          "abuseipdb_report": "Needs the API key above. Sends the attacker's IP, the attack type, request paths and user agent. Never usernames, passwords or your address. Each IP at most once a day.",
+          "weekly_summary": "Every Monday at 09:00: attempts, bans, countries and anything that needs your attention. Also sent to the push notification service, if set."
         },
         "sections": {
           "pre_emptive_blocking": {
@@ -67,7 +71,8 @@
     },
     "error": {
       "invalid_countries": "Countries must be two-letter codes such as CY, GB, GR.",
-      "no_countries": "Enter at least one country, or set the country rule to Off."
+      "no_countries": "Enter at least one country, or set the country rule to Off.",
+      "report_needs_key": "Reporting to AbuseIPDB needs an API key."
     }
   },
   "options": {
@@ -91,7 +96,9 @@
           "abuseipdb_api_key": "AbuseIPDB API key (optional)",
           "notify_service": "Push notification service (optional)",
           "replace_builtin_notification": "Replace HA's 'Login attempt failed' notification",
-          "retention_days": "Keep history for"
+          "retention_days": "Keep history for",
+          "abuseipdb_report": "Report banned attackers to AbuseIPDB",
+          "weekly_summary": "Weekly summary"
         },
         "data_description": {
           "ban_enabled": "Ban IPs that fail too often or send exploit probes.",
@@ -110,7 +117,9 @@
           "abuseipdb_api_key": "Free key from abuseipdb.com gives an abuse confidence score and report count.",
           "notify_service": "e.g. notify.mobile_app_your_phone. Max one message per IP per hour (bans always notify).",
           "replace_builtin_notification": "Swap the generic notification for a detailed one.",
-          "retention_days": "Days of history to keep."
+          "retention_days": "Days of history to keep.",
+          "abuseipdb_report": "Needs the API key above. Sends the attacker's IP, the attack type, request paths and user agent. Never usernames, passwords or your address. Each IP at most once a day.",
+          "weekly_summary": "Every Monday at 09:00: attempts, bans, countries and anything that needs your attention. Also sent to the push notification service, if set."
         },
         "sections": {
           "pre_emptive_blocking": {
@@ -134,7 +143,8 @@
     },
     "error": {
       "invalid_countries": "Countries must be two-letter codes such as CY, GB, GR.",
-      "no_countries": "Enter at least one country, or set the country rule to Off."
+      "no_countries": "Enter at least one country, or set the country rule to Off.",
+      "report_needs_key": "Reporting to AbuseIPDB needs an API key."
     }
   },
   "entity": {
@@ -211,6 +221,10 @@
     "clear_history": {
       "name": "Clear history",
       "description": "Delete recorded attempts (bans are kept)."
+    },
+    "send_summary": {
+      "name": "Send summary",
+      "description": "Send the weekly summary now (persistent notification, plus your push service if set) and return its figures."
     }
   }
 }

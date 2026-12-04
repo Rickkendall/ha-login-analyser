@@ -16,6 +16,7 @@ from homeassistant.helpers import selector
 
 from .const import (
     CONF_ABUSEIPDB_KEY,
+    CONF_ABUSEIPDB_REPORT,
     CONF_BAN_ENABLED,
     CONF_BAN_TIME,
     CONF_BLOCKLISTS,
@@ -33,6 +34,7 @@ from .const import (
     CONF_REPLACE_NOTIFICATION,
     CONF_RETENTION_DAYS,
     CONF_SHODAN,
+    CONF_WEEKLY_SUMMARY,
     CONF_WHITELIST,
     CONF_WHITELIST_PRIVATE,
     CONF_WHITELIST_SUCCESS,
@@ -78,7 +80,9 @@ def _schema(cur: dict[str, Any]) -> vol.Schema:
             vol.Optional(CONF_ABUSEIPDB_KEY, default=d(CONF_ABUSEIPDB_KEY)): selector.TextSelector(
                 selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
             ),
+            vol.Required(CONF_ABUSEIPDB_REPORT, default=d(CONF_ABUSEIPDB_REPORT)): bool,
             vol.Optional(CONF_NOTIFY_SERVICE, default=d(CONF_NOTIFY_SERVICE)): str,
+            vol.Required(CONF_WEEKLY_SUMMARY, default=d(CONF_WEEKLY_SUMMARY)): bool,
             vol.Required(CONF_REPLACE_NOTIFICATION, default=d(CONF_REPLACE_NOTIFICATION)): bool,
             vol.Required(CONF_RETENTION_DAYS, default=d(CONF_RETENTION_DAYS)): _num(1, 3650, "days"),
             vol.Required(SECTION_PREFILTER): section(
@@ -119,6 +123,8 @@ def _schema(cur: dict[str, Any]) -> vol.Schema:
 
 
 def _validate(data: dict[str, Any]) -> dict[str, str]:
+    if data.get(CONF_ABUSEIPDB_REPORT) and not (data.get(CONF_ABUSEIPDB_KEY) or "").strip():
+        return {"base": "report_needs_key"}
     codes, bad = parse_countries(data.get(CONF_COUNTRIES))
     if bad:
         return {"base": "invalid_countries"}

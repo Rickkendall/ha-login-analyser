@@ -33,3 +33,5 @@ lookup_ip:
       selector:
         text:
 clear_history:
+
+send_summary:

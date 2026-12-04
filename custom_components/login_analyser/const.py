@@ -40,6 +40,8 @@ CONF_BLOCKLISTS: Final = "blocklists"
 CONF_COUNTRY_MODE: Final = "country_mode"
 CONF_COUNTRIES: Final = "countries"
 CONF_LIST_REFRESH_HOURS: Final = "list_refresh_hours"
+CONF_ABUSEIPDB_REPORT: Final = "abuseipdb_report"
+CONF_WEEKLY_SUMMARY: Final = "weekly_summary"
 
 COUNTRY_MODE_OFF: Final = "off"
 COUNTRY_MODE_ALLOW: Final = "allow"
@@ -70,6 +72,8 @@ DEFAULTS: Final = {
     CONF_COUNTRY_MODE: COUNTRY_MODE_OFF,
     CONF_COUNTRIES: "",
     CONF_LIST_REFRESH_HOURS: 12,
+    CONF_ABUSEIPDB_REPORT: False,
+    CONF_WEEKLY_SUMMARY: True,
 }
 
 PREFILTER_KEYS: Final = (CONF_BLOCKLISTS, CONF_COUNTRY_MODE, CONF_COUNTRIES, CONF_LIST_REFRESH_HOURS)

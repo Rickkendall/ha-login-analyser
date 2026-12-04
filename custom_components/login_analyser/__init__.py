@@ -108,6 +108,9 @@ def _register_websocket(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_unban)
     websocket_api.async_register_command(hass, ws_enrich)
     websocket_api.async_register_command(hass, ws_refresh_lists)
+    websocket_api.async_register_command(hass, ws_security)
+    websocket_api.async_register_command(hass, ws_exposure)
+    websocket_api.async_register_command(hass, ws_summary)
 
 
 @websocket_api.websocket_command(
@@ -138,6 +141,7 @@ def ws_ip(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: 
             "events": analyser.ip_events(msg["ip"]),
             "preblock": analyser.prefilter.hits.get(msg["ip"]),
             "lists": analyser.prefilter.lookup(msg["ip"]),
+            "reports": [r for r in analyser.reporter.log if r["ip"] == msg["ip"]],
         },
     )
 
@@ -215,6 +219,9 @@ def _register_services(hass: HomeAssistant) -> None:
     async def clear_history(call: ServiceCall) -> None:
         await _get(hass).async_clear()
 
+    async def send_summary(call: ServiceCall) -> dict[str, Any]:
+        return await _get(hass).async_send_summary()
+
     ip_schema = vol.Schema({vol.Required("ip"): cv.string})
     hass.services.async_register(
         DOMAIN,
@@ -234,3 +241,33 @@ def _register_services(hass: HomeAssistant) -> None:
         DOMAIN, "lookup_ip", lookup_ip, schema=ip_schema, supports_response=SupportsResponse.ONLY
     )
     hass.services.async_register(DOMAIN, "clear_history", clear_history)
+    hass.services.async_register(
+        DOMAIN, "send_summary", send_summary, supports_response=SupportsResponse.OPTIONAL
+    )
+
+
+@websocket_api.websocket_command({vol.Required("type"): "login_analyser/security"})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_security(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    from .security import async_run_checks  # noqa: PLC0415
+
+    connection.send_result(msg["id"], await async_run_checks(hass, _get(hass)))
+
+
+@websocket_api.websocket_command({vol.Required("type"): "login_analyser/exposure"})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_exposure(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    from .security import async_exposure_check  # noqa: PLC0415
+
+    connection.send_result(msg["id"], await async_exposure_check(hass))
+
+
+@websocket_api.websocket_command({vol.Required("type"): "login_analyser/summary"})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_summary(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    from .summary import build_summary  # noqa: PLC0415
+
+    connection.send_result(msg["id"], build_summary(_get(hass)))

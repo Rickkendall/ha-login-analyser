@@ -44,8 +44,28 @@ A custom integration that logs every failed login and unauthorised request to Ho
 - The **Pre-blocked** tab shows each blocked IP, why it was blocked, what it requested, and where it is. The IP detail view shows which lists an IP is on, even for normal attackers.
 - Turn it on under **Settings → Devices & services → Login Analyser → Configure → Pre-emptive blocking**.
 
+**Security check**
+- A **Security check** tab that looks for weak spots and tells you how to fix each one:
+  - administrators and users without two-step verification
+  - attacks that used one of your real usernames
+  - blocking not active, pre-emptive blocking off or a list failing to load
+  - trusted networks that include public or very wide ranges, and old login methods such as `legacy_api_password`
+  - trusted proxies that include public addresses (lets anyone fake their IP)
+  - long-lived access tokens nobody has used for 90 days
+  - logins from internet addresses seen for the first time this week
+  - whether Nabu Casa remote access is on
+- An optional **open ports** check: finds your public IP (api.ipify.org) and asks [Shodan InternetDB](https://internetdb.shodan.io) what scanners have seen open on it, for example a forwarded port 8123. It only runs when you press the button.
+
+**Reporting to AbuseIPDB (optional)**
+- With your AbuseIPDB key and **Report banned attackers to AbuseIPDB** turned on, every automatic ban is reported, so other people's blocklists learn about the attacker too.
+- Each IP is reported at most once a day, and at most 200 reports a day (the free plan allows 1,000). Manual bans are not reported.
+- What is sent: the attacker's IP, the category (brute force, web app attack, bad bot) and a short comment with the attack types, request paths (without query strings) and user agent. Never usernames, passwords, your hostname or your own address.
+- The Security check tab lists every report and whether it worked.
+
 **In Home Assistant**
-- **Login Analyser** sidebar panel (admin only) with tiles, a 48-hour chart, and tabs for Attackers, Live feed, Credentials & stats, Bans, Pre-blocked and Successful logins
+- **Login Analyser** sidebar panel (admin only) with tiles, a 48-hour chart, and tabs for Attackers, Live feed, Credentials & stats, Bans, Pre-blocked, Map, Security check and Successful logins
+- A world **map** of where attackers are (dot size = attempts, colour = severity, outlined = banned, squares = pre-blocked). Click a dot to see the IP's details.
+- A **weekly summary** every Monday at 09:00: attempts compared with the week before, new bans, pre-blocked requests, top countries and usernames, and anything that needs attention (real usernames tried, logins from new addresses). It arrives as a notification, and on your phone if you set a push service. Run `login_analyser.send_summary` to get one now
 - Sensors: failed attempts (24h), attacking IPs (24h), active bans, last attacker (with location and ISP as attributes), last attempt time, top country, pre-blocked requests (24h)
 - Events `login_analyser_attempt`, `login_analyser_ban` and `login_analyser_unban` to use in your own automations
 - Replaces HA's vague "Login attempt failed" notification with a detailed one
@@ -81,6 +101,15 @@ ha core restart   # clears in-memory bans that are not permanent
 ```
 To clear permanent bans, delete the IP's line from `/config/ip_bans.yaml` and restart.
 
+## Development
+
+The tests use [pytest-homeassistant-custom-component](https://github.com/MatthewFlamm/pytest-homeassistant-custom-component) and run on every push (GitHub Actions, together with HACS and hassfest validation):
+
+```bash
+pip install -r requirements_test.txt
+pytest
+```
+
 ## Notes
 
 - **Most of what you see is automated scanners, not a person.** Bots crawl the whole IPv4 internet looking for WordPress, Joomla and router exploits. Your HA answers them with 401, and HA counts each 401 as a failed login. That is where those notifications come from.
@@ -88,6 +117,6 @@ To clear permanent bans, delete the IP's line from `/config/ip_bans.yaml` and re
 - Only a private connection such as Tailscale or WireGuard, or a reverse proxy with an allow-list, keeps scanners out completely. If you rarely need remote access, you can switch it off under Settings → Home Assistant Cloud → Remote access. Whatever you use, turn on **multi-factor authentication** for every user (Profile → Security).
 - **Before you use "only allow these countries"**, think about what needs to reach Home Assistant from outside: your phone abroad (it stays allowed for 30 days after a successful login from that IP, but a new hotel or roaming IP will be blocked until you whitelist it or switch the rule off), and Alexa or Google Assistant if you link them without Nabu Casa. Webhooks are always let through. A country rule works on where an IP range is registered, which is usually, but not always, where the user is.
 - HA's own security filter rejects some exploit requests (path traversal, SQL injection, `<script>` in the URL) with a 400 before any login check runs. Those are already blocked, so they never show up as failed logins or in this panel.
-- Only the IP is sent to ip-api.com, Shodan and AbuseIPDB. ip-api.com's free tier is plain HTTP and limited to 45 lookups a minute. Results are cached for 7 days.
+- Only the IP is sent to ip-api.com, Shodan and AbuseIPDB (plus the report comment described above, if reporting is on). Blocklists are downloaded from the sites listed above; country ranges from ipdeny.com. ip-api.com's free tier is plain HTTP and limited to 45 lookups a minute. Results are cached for 7 days.
 - Captured passwords are stored in plain text in `/config/.storage/login_analyser.data`, together with the rest of the history. Turn off **Record passwords tried** if you don't want that.
 - The integration hooks into HA's internal auth functions (`process_wrong_login` and the login form step). A future HA update could break the hook. If it does, the integration logs an error and HA's own login keeps working as normal.

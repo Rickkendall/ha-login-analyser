@@ -18,13 +18,14 @@ from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_send
-from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.event import async_track_time_change, async_track_time_interval
 from homeassistant.helpers.storage import Store
 
 from .classify import classify
 from .const import (
     BUILTIN_LOGIN_NOTIFICATION,
     CONF_ABUSEIPDB_KEY,
+    CONF_ABUSEIPDB_REPORT,
     CONF_BAN_ENABLED,
     CONF_BAN_TIME,
     CONF_CAPTURE_PASSWORDS,
@@ -38,6 +39,7 @@ from .const import (
     CONF_REPLACE_NOTIFICATION,
     CONF_RETENTION_DAYS,
     CONF_SHODAN,
+    CONF_WEEKLY_SUMMARY,
     CONF_WHITELIST,
     CONF_WHITELIST_PRIVATE,
     CONF_WHITELIST_SUCCESS,
@@ -54,6 +56,8 @@ from .const import (
 )
 from .enrich import enrich_ip, is_public
 from .prefilter import Prefilter
+from .report import Reporter
+from .summary import build_summary, format_summary
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -93,6 +97,7 @@ class LoginAnalyser:
         self._unsubs: list[Any] = []
         self.ban_backend_available = False
         self.prefilter = Prefilter(self)
+        self.reporter = Reporter(hass)
 
     # ------------------------------------------------------------------ options
     def opt(self, key: str) -> Any:
@@ -106,11 +111,16 @@ class LoginAnalyser:
         self.bans = data.get("bans", {})
         self.successes = data.get("successes", {})
         await self.prefilter.async_load(data.get("prefilter"))
+        self.reporter.load(data.get("abuse_reports"))
         self._purge()
         await self._async_import_ha_file_bans()
         self.reapply_bans()
         self._unsubs.append(
             async_track_time_interval(self.hass, self._async_tick, timedelta(seconds=60))
+        )
+        # weekly summary: Mondays at 09:00 local time
+        self._unsubs.append(
+            async_track_time_change(self.hass, self._async_weekly, hour=9, minute=0, second=0)
         )
 
     async def async_unload(self) -> None:
@@ -128,6 +138,7 @@ class LoginAnalyser:
             "bans": self.bans,
             "successes": self.successes,
             "prefilter": self.prefilter.data(),
+            "abuse_reports": self.reporter.log,
         }
 
     def _save(self) -> None:
@@ -424,7 +435,7 @@ class LoginAnalyser:
             return f"whitelisted ({reason})"
 
         if probe and self.opt(CONF_INSTANT_BAN_PROBES) and not own_device:
-            self.ban(ip, reason=f"Exploit probe: {label}")
+            self.ban(ip, reason=f"Exploit probe: {label}", report=True)
             return "banned"
 
         window = self.opt(CONF_FIND_TIME) * 60
@@ -436,7 +447,7 @@ class LoginAnalyser:
         since = max(since, (self.ips.get(ip) or {}).get("counter_reset", 0))
         recent = sum(1 for e in reversed(self.events) if e["ts"] >= since and e["ip"] == ip)
         if recent >= threshold:
-            self.ban(ip, reason=f"{recent} failed attempts in {self.opt(CONF_FIND_TIME)} min")
+            self.ban(ip, reason=f"{recent} failed attempts in {self.opt(CONF_FIND_TIME)} min", report=True)
             return "banned"
         return None
 
@@ -497,7 +508,15 @@ class LoginAnalyser:
             self.prefilter.install(self._ban_manager())
             persistent_notification.async_dismiss(self.hass, f"{NOTIFICATION_ID}_setup")
 
-    def ban(self, ip: str, *, reason: str, minutes: int | None = None, permanent: bool = False) -> dict[str, Any]:
+    def ban(
+        self,
+        ip: str,
+        *,
+        reason: str,
+        minutes: int | None = None,
+        permanent: bool = False,
+        report: bool = False,
+    ) -> dict[str, Any]:
         rec = self.ips.get(ip)
         prior = rec.get("ban_count", 0) if rec else 0
         if minutes is None and not permanent:
@@ -532,8 +551,63 @@ class LoginAnalyser:
             EVENT_BAN,
             {"ip": ip, "reason": reason, "permanent": permanent, "minutes": minutes, "enforced": applied},
         )
+        if report:
+            self._schedule_report(ip, reason)
         self._changed()
         return ban
+
+    # ----------------------------------------------------------- AbuseIPDB
+    def _schedule_report(self, ip: str, reason: str) -> None:
+        key = (self.opt(CONF_ABUSEIPDB_KEY) or "").strip()
+        if not (self.opt(CONF_ABUSEIPDB_REPORT) and key and is_public(ip)):
+            return
+        if self.whitelist_reason(ip) is not None:
+            return
+        if (why := self.reporter.should_report(ip)) is not None:
+            _LOGGER.debug("Not reporting %s to AbuseIPDB: %s", ip, why)
+            return
+        events = self.ip_events(ip)[-20:]
+        if not events:
+            return
+
+        async def _send() -> None:
+            await self.reporter.async_report(key, ip, events, reason)
+            self._changed()
+
+        self.hass.async_create_background_task(_send(), f"login_analyser_report_{ip}")
+
+    # -------------------------------------------------------- weekly summary
+    async def _async_weekly(self, now_dt=None) -> None:
+        if now_dt is not None and now_dt.weekday() != 0:
+            return
+        if not self.opt(CONF_WEEKLY_SUMMARY):
+            return
+        await self.async_send_summary()
+
+    async def async_send_summary(self) -> dict[str, Any]:
+        data = build_summary(self)
+        message = format_summary(data) + "\n\n[Open Login Analyser](/login-analyser)"
+        persistent_notification.async_create(
+            self.hass, message, "Login Analyser: weekly summary", f"{NOTIFICATION_ID}_weekly"
+        )
+        service = (self.opt(CONF_NOTIFY_SERVICE) or "").strip()
+        if service:
+            domain, _, name = service.partition(".")
+            if not name:
+                domain, name = "notify", domain
+            try:
+                await self.hass.services.async_call(
+                    domain,
+                    name,
+                    {
+                        "title": "🛡️ Login Analyser: weekly summary",
+                        "message": format_summary(data).replace("**", ""),
+                    },
+                    blocking=False,
+                )
+            except Exception:  # noqa: BLE001
+                _LOGGER.exception("Login Analyser could not send the weekly summary to %s", service)
+        return data
 
     async def async_unban(self, ip: str) -> bool:
         existed = self.bans.pop(ip, None) is not None
@@ -732,6 +806,8 @@ class LoginAnalyser:
             "options": options,
             "preblock_hits": self.prefilter.hits,
             "prefilter": self.prefilter.status(),
+            "abuse_reports": self.reporter.log[-100:],
+            "abuse_reporting": bool(self.opt(CONF_ABUSEIPDB_REPORT) and (self.opt(CONF_ABUSEIPDB_KEY) or "").strip()),
             "now": _now(),
         }
 
