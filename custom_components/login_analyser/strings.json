@@ -76,7 +76,7 @@
               "paranoia_secret": "Site secret"
             },
             "data_description": {
-              "paranoia_console_url": "e.g. https://paranoia.example.com. Plain http is only allowed for a console on your own network.",
+              "paranoia_console_url": "The address of your Paranoia console. It must use https, unless the console is on your own network.",
               "paranoia_site_id": "Shown by the console when you create the site.",
               "paranoia_secret": "The 64-character secret shown once by the console. Every message both ways is signed with it, and replies that are not signed are ignored."
             }
@@ -173,7 +173,7 @@
               "paranoia_secret": "Site secret"
             },
             "data_description": {
-              "paranoia_console_url": "e.g. https://paranoia.example.com. Plain http is only allowed for a console on your own network.",
+              "paranoia_console_url": "The address of your Paranoia console. It must use https, unless the console is on your own network.",
               "paranoia_site_id": "Shown by the console when you create the site.",
               "paranoia_secret": "The 64-character secret shown once by the console. Every message both ways is signed with it, and replies that are not signed are ignored."
             }
