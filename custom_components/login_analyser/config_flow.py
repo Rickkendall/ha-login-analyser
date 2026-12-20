@@ -29,6 +29,8 @@ from .const import (
     CONF_INSTANT_BAN_PROBES,
     CONF_LIST_REFRESH_HOURS,
     CONF_MAX_ATTEMPTS,
+    CONF_NETWORK_LOOKUP,
+    CONF_NEW_NETWORK_ALERT,
     CONF_NOTIFY_SERVICE,
     CONF_PERMANENT_AFTER,
     CONF_REPLACE_NOTIFICATION,
@@ -77,6 +79,8 @@ def _schema(cur: dict[str, Any]) -> vol.Schema:
             vol.Required(CONF_CAPTURE_PASSWORDS, default=d(CONF_CAPTURE_PASSWORDS)): bool,
             vol.Required(CONF_GEOIP, default=d(CONF_GEOIP)): bool,
             vol.Required(CONF_SHODAN, default=d(CONF_SHODAN)): bool,
+            vol.Required(CONF_NETWORK_LOOKUP, default=d(CONF_NETWORK_LOOKUP)): bool,
+            vol.Required(CONF_NEW_NETWORK_ALERT, default=d(CONF_NEW_NETWORK_ALERT)): bool,
             vol.Optional(CONF_ABUSEIPDB_KEY, default=d(CONF_ABUSEIPDB_KEY)): selector.TextSelector(
                 selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
             ),

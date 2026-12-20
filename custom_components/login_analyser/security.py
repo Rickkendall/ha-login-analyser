@@ -47,6 +47,8 @@ async def async_run_checks(hass: HomeAssistant, analyser: LoginAnalyser) -> list
     checks += _http(hass)
     checks.append(_remote(hass))
     checks.append(_real_usernames(analyser))
+    if (pw := _password_known(analyser)) is not None:
+        checks.append(pw)
     checks.append(await _tokens(hass))
     checks.append(_new_success_ips(analyser))
     order = {"bad": 0, "warn": 1, "info": 2, "ok": 3}
@@ -248,6 +250,28 @@ def _remote(hass: HomeAssistant) -> dict[str, Any]:
     )
 
 
+def _password_known(analyser: LoginAnalyser) -> dict[str, Any] | None:
+    """Wrong 2FA code from an IP that never signed in: the password was right."""
+    month = time.time() - 30 * 86400
+    hits = [
+        e for e in analyser.events
+        if e["ts"] >= month and (e.get("classification") or {}).get("category") == "mfa_failed"
+        and not (e.get("classification") or {}).get("likely_own_device")
+    ]
+    if not hits:
+        return None
+    ips = sorted({e["ip"] for e in hits})
+    return _check(
+        "password_known",
+        "Someone got past a password",
+        "bad",
+        f"{len(hits)} sign-in(s) in the last 30 days had the right username and password but a wrong "
+        f"two-step code, from {', '.join(ips[:10])}. None of these IPs has ever signed in successfully.",
+        "If that was not you on a new network, change the password of every account now. Two-step "
+        "verification is what stopped them.",
+    )
+
+
 def _real_usernames(analyser: LoginAnalyser) -> dict[str, Any]:
     week = time.time() - 7 * 86400
     hits = [e for e in analyser.events if e.get("known_user") and e["ts"] >= week]
@@ -297,7 +321,10 @@ def _new_success_ips(analyser: LoginAnalyser) -> dict[str, Any]:
     if not new:
         return _check("new_logins", "No logins from new internet addresses this week", "ok", "")
     lines = [
-        f"{ip} ({(r.get('user_agent') or '')[:60]})"
+        f"{ip}"
+        + (f" on {r['net']['name']}" + (f" ({r['net']['cc']})" if r["net"].get("cc") else "") if r.get("net") else "")
+        + (f", user {', '.join(r['users'])}" if r.get("users") else "")
+        + f" ({(r.get('user_agent') or '')[:60]})"
         for ip, r in new[:10]
     ]
     return _check(

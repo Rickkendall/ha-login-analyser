@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import logging
@@ -11,6 +12,7 @@ from collections import Counter
 from datetime import timedelta
 from ipaddress import IPv4Address, IPv6Address, ip_address, ip_network
 from typing import Any
+from urllib.parse import urlparse
 
 from aiohttp.web import Request
 
@@ -21,7 +23,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_track_time_change, async_track_time_interval
 from homeassistant.helpers.storage import Store
 
-from .classify import classify
+from .classify import apply_login_context, classify
 from .const import (
     BUILTIN_LOGIN_NOTIFICATION,
     CONF_ABUSEIPDB_KEY,
@@ -34,6 +36,8 @@ from .const import (
     CONF_GEOIP,
     CONF_INSTANT_BAN_PROBES,
     CONF_MAX_ATTEMPTS,
+    CONF_NETWORK_LOOKUP,
+    CONF_NEW_NETWORK_ALERT,
     CONF_NOTIFY_SERVICE,
     CONF_PERMANENT_AFTER,
     CONF_REPLACE_NOTIFICATION,
@@ -55,6 +59,7 @@ from .const import (
     STORAGE_VERSION,
 )
 from .enrich import enrich_ip, is_public
+from .netdb import NetDB
 from .prefilter import Prefilter
 from .report import Reporter
 from .summary import build_summary, format_summary
@@ -65,6 +70,7 @@ PENDING_CRED_TTL = 15  # seconds between the login form step and the wrong-login
 ENRICH_TTL = 7 * 86400  # re-enrich an IP after a week
 NOTIFY_COOLDOWN = 3600  # push notification at most once per IP per hour
 SUCCESS_TRUST_DAYS = 30
+LABELS_VERSION = 2
 SENSITIVE_HEADERS = {"authorization", "cookie", "x-ha-access", "proxy-authorization"}
 MAX_HEADERS = 40
 
@@ -91,6 +97,7 @@ class LoginAnalyser:
         self.ips: dict[str, dict[str, Any]] = {}
         self.bans: dict[str, dict[str, Any]] = {}
         self.successes: dict[str, dict[str, Any]] = {}
+        self.networks_seen: dict[str, dict[str, Any]] = {}
         self._pending_creds: dict[str, dict[str, Any]] = {}
         self._enriching: set[str] = set()
         self._last_notify: dict[str, float] = {}
@@ -98,6 +105,8 @@ class LoginAnalyser:
         self.ban_backend_available = False
         self.prefilter = Prefilter(self)
         self.reporter = Reporter(hass)
+        self.netdb = NetDB(hass, on_loaded=self._on_netdb_loaded)
+        self.networks_seeded = False
 
     # ------------------------------------------------------------------ options
     def opt(self, key: str) -> Any:
@@ -110,8 +119,13 @@ class LoginAnalyser:
         self.ips = data.get("ips", {})
         self.bans = data.get("bans", {})
         self.successes = data.get("successes", {})
+        self.networks_seen = data.get("networks_seen", {})
+        self.networks_seeded = data.get("networks_seeded", False)
+        if data.get("labels_version", 1) < LABELS_VERSION:
+            self._relabel_events()
         await self.prefilter.async_load(data.get("prefilter"))
         self.reporter.load(data.get("abuse_reports"))
+        await self.netdb.async_load(self.opt(CONF_NETWORK_LOOKUP))
         self._purge()
         await self._async_import_ha_file_bans()
         self.reapply_bans()
@@ -128,6 +142,7 @@ class LoginAnalyser:
             unsub()
         self._unsubs.clear()
         await self.prefilter.async_unload()
+        await self.netdb.async_unload()
         Prefilter.uninstall(self._ban_manager())
         await self._store.async_save(self._data())
 
@@ -139,7 +154,45 @@ class LoginAnalyser:
             "successes": self.successes,
             "prefilter": self.prefilter.data(),
             "abuse_reports": self.reporter.log,
+            "networks_seen": self.networks_seen,
+            "networks_seeded": self.networks_seeded,
+            "labels_version": LABELS_VERSION,
         }
+
+    def _relabel_events(self) -> None:
+        """Re-classify stored events after the classifier learned new labels."""
+        touched: set[str] = set()
+        for event in self.events:
+            old = event.get("classification") or {}
+            path = event.get("path") or ""
+            if not (path.startswith("/api/mcp") or event.get("source") == "login_form"):
+                continue
+            cls = classify(path, event.get("user_agent"), event.get("method") or "GET")
+            cls = apply_login_context(
+                cls,
+                source=event.get("source") or "http",
+                had_credentials=event.get("username") is not None,
+                known_device=event["ip"] in self.successes,
+            )
+            new = cls.as_dict()
+            if new["label"] == old.get("label"):
+                continue
+            event["classification"] = new
+            rec = self.ips.get(event["ip"])
+            if rec is not None:
+                cats = rec.setdefault("categories", {})
+                if cats.get(old.get("label"), 0) > 1:
+                    cats[old["label"]] -= 1
+                else:
+                    cats.pop(old.get("label"), None)
+                cats[new["label"]] = cats.get(new["label"], 0) + 1
+                if new["likely_own_device"]:
+                    rec["likely_own_device"] = True
+                touched.add(event["ip"])
+        for ip in touched:
+            sev = [e["classification"]["severity"] for e in self.events if e["ip"] == ip]
+            if sev:
+                self.ips[ip]["max_severity"] = max(sev)
 
     def _save(self) -> None:
         self._store.async_delay_save(self._data, 10)
@@ -205,10 +258,181 @@ class LoginAnalyser:
         rec = self.successes.setdefault(ip, {"count": 0, "first": _now()})
         rec["count"] += 1
         rec["last"] = _now()
-        rec["user_agent"] = (request.headers.get("user-agent") or "")[:300]
+        ua = (request.headers.get("user-agent") or "")[:300]
+        rec["user_agent"] = ua
+        uas = rec.setdefault("user_agents", {})
+        if ua in uas or len(uas) < 10:
+            uas[ua] = uas.get(ua, 0) + 1
         if ip in self.ips:
             self.ips[ip]["successful_logins"] = rec["count"]
         self._changed()
+        if rec["count"] == 1 or "net" not in rec or not rec.get("users") or rec["count"] % 50 == 0:
+            self.hass.async_create_background_task(
+                self._async_after_success(ip), f"login_analyser_success_{ip}"
+            )
+        else:
+            self._note_network(ip, rec, alert=False)
+
+    async def _async_after_success(self, ip: str) -> None:
+        # The refresh token for a brand-new sign-in is created just after this
+        # hook runs; give it a moment so we can tell which user it was.
+        await asyncio.sleep(5)
+        rec = self.successes.get(ip)
+        if rec is None:
+            return
+        users, clients = await self._users_for_ip(ip)
+        if users:
+            rec["users"] = sorted(set(rec.get("users", [])) | users)[:10]
+        if clients:
+            rec["clients"] = sorted(set(rec.get("clients", [])) | clients)[:10]
+        await self._note_network_async(ip, rec)
+        self._changed()
+
+    async def _users_for_ip(self, ip: str) -> tuple[set[str], set[str]]:
+        """Users (and apps) whose refresh token was last used from this IP."""
+        users: set[str] = set()
+        clients: set[str] = set()
+        try:
+            for user in await self.hass.auth.async_get_users():
+                if user.system_generated:
+                    continue
+                for token in user.refresh_tokens.values():
+                    if str(getattr(token, "last_used_ip", "") or "") != ip:
+                        continue
+                    users.add(user.name or "(no name)")
+                    clients.add(_client_label(token.client_name, token.client_id))
+        except Exception:  # noqa: BLE001 - best effort only
+            _LOGGER.debug("Could not match %s to a user", ip, exc_info=True)
+        return users, clients
+
+    def _note_network(self, ip: str, rec: dict[str, Any], *, alert: bool) -> dict[str, Any] | None:
+        """Record which network a sign-in came from. Returns the network if it is new."""
+        net = self.netdb.lookup(ip)
+        if net is None:
+            return None
+        rec["net"] = net
+        key = f"AS{net['asn']}"
+        seen = self.networks_seen.get(key)
+        now = _now()
+        if seen is not None:
+            seen["last"] = now
+            if ip not in seen["ips"] and len(seen["ips"]) < 200:
+                seen["ips"].append(ip)
+            return None
+        self.networks_seen[key] = {
+            "asn": net["asn"],
+            "name": net["name"],
+            "cc": net["cc"],
+            "first": rec.get("first", now) if not alert else now,
+            "last": now,
+            "ips": [ip],
+        }
+        return net if alert and self.networks_seeded else None
+
+    async def _note_network_async(self, ip: str, rec: dict[str, Any]) -> None:
+        net = self._note_network(ip, rec, alert=True)
+        if net is not None and self.opt(CONF_NEW_NETWORK_ALERT):
+            await self._async_alert_new_network(ip, net, rec)
+
+    @callback
+    def _on_netdb_loaded(self) -> None:
+        """Network database (re)loaded: label stored sign-ins, refresh blocked networks."""
+        for ip, rec in self.successes.items():
+            if is_public(ip):
+                self._note_network(ip, rec, alert=False)
+        self.networks_seeded = True
+        self.prefilter.update_asn_blocks(self.netdb.cidrs)
+        self._changed()
+
+    async def _async_alert_new_network(self, ip: str, net: dict[str, Any], rec: dict[str, Any]) -> None:
+        users = ", ".join(rec.get("users") or []) or "unknown"
+        clients = ", ".join(rec.get("clients") or [])
+        lines = [
+            "Someone signed in to Home Assistant from a network that has never been used to sign in before.",
+            f"🌐 **{net['name']}** (AS{net['asn']}{', registered in ' + net['cc'] if net['cc'] else ''})",
+            f"📍 IP `{ip}`",
+            f"👤 User: {users}" + (f" · app: {clients}" if clients else ""),
+            f"💻 `{(rec.get('user_agent') or 'no user agent')[:160]}`",
+            "If this was you (a new phone network, a VPN, travelling), there is nothing to do. If not, change "
+            "that user's password and remove unknown sessions under Profile → Security → Refresh tokens.",
+        ]
+        message = "\n\n".join(lines) + "\n\n[Open Login Analyser](/login-analyser)"
+        persistent_notification.async_create(
+            self.hass, message, "Login Analyser: sign-in from a new network", f"{NOTIFICATION_ID}_newnet_{net['asn']}"
+        )
+        service = (self.opt(CONF_NOTIFY_SERVICE) or "").strip()
+        if not service:
+            return
+        domain, _, name = service.partition(".")
+        if not name:
+            domain, name = "notify", domain
+        try:
+            await self.hass.services.async_call(
+                domain,
+                name,
+                {
+                    "title": f"🔑 New sign-in network: {net['name']}",
+                    "message": "\n\n".join(lines).replace("**", "").replace("`", ""),
+                    "data": {"url": "/login-analyser", "clickAction": "/login-analyser", "tag": f"la_newnet_{net['asn']}"},
+                },
+                blocking=False,
+            )
+        except Exception:  # noqa: BLE001
+            _LOGGER.exception("Login Analyser could not call %s", service)
+
+    # ----------------------------------------------------- network blocking
+    def network_lockout_risk(self, key: str, cidrs: list[str], asn: int | None, extra_ips: list[str]) -> list[str]:
+        """Sign-in IPs (last 90 days) that a network block would cover."""
+        nets = []
+        for c in cidrs:
+            try:
+                nets.append(ip_network(c, strict=False))
+            except ValueError:
+                pass
+        cutoff = _now() - 90 * 86400
+        candidates = [ip for ip, r in self.successes.items() if r.get("last", 0) >= cutoff] + extra_ips
+        hits = []
+        for ip in dict.fromkeys(candidates):
+            addr = _addr(ip)
+            if addr is None or not addr.is_global:
+                continue
+            if any(addr in n for n in nets if n.version == addr.version):
+                hits.append(ip)
+        return hits
+
+    def block_network(
+        self, *, asn: int | None = None, cidr: str | None = None, force: bool = False, current_ip: str | None = None
+    ) -> dict[str, Any]:
+        if asn is not None:
+            info = self.netdb.asn_info(asn)
+            cidrs = self.netdb.cidrs(asn)
+            if not cidrs:
+                raise ValueError(f"No ranges known for AS{asn} (is the network database loaded?)")
+            key = f"AS{asn}"
+            name = (info or {}).get("name") or key
+        elif cidr:
+            net = ip_network(cidr.strip(), strict=False)
+            if not net.is_global:
+                raise ValueError("Only public ranges can be blocked")
+            if net.prefixlen < (8 if net.version == 4 else 19):
+                raise ValueError("That range is too big to block")
+            cidrs = [str(net)]
+            key = str(net)
+            name = key
+        else:
+            raise ValueError("Give an ASN or a range")
+        risky = self.network_lockout_risk(key, cidrs, asn, [current_ip] if current_ip else [])
+        if risky and not force:
+            return {"blocked": False, "lockout_risk": risky, "key": key, "name": name, "ranges": len(cidrs)}
+        nb = self.prefilter.block_network(key, name, cidrs, asn)
+        self.prefilter.install(self._ban_manager())
+        self._changed()
+        return {"blocked": True, "key": key, "name": name, "ranges": len(nb["cidrs"]), "lockout_risk": risky}
+
+    def unblock_network(self, key: str) -> bool:
+        ok = self.prefilter.unblock_network(key)
+        self._changed()
+        return ok
 
     # ----------------------------------------------------------- failed hit
     def _headers(self, request: Request) -> tuple[dict[str, str], dict[str, Any]]:
@@ -253,6 +477,9 @@ class LoginAnalyser:
             source = "token"
 
         creds = self._pop_creds(ip)
+        cls = apply_login_context(
+            cls, source=source, had_credentials=creds is not None, known_device=ip in self.successes
+        )
         username = creds["username"] if creds else None
         password = creds["password"] if creds else None
         pw_reason = creds["password_reason"] if creds else None
@@ -322,7 +549,8 @@ class LoginAnalyser:
             rec["successful_logins"] = self.successes[ip]["count"]
 
         # ---- fail2ban-style decision
-        action = self._evaluate_ban(ip, cls.probe, cls.likely_own_device, cls.label)
+        lenient = cls.likely_own_device or cls.category == "mcp_handshake"
+        action = self._evaluate_ban(ip, cls.probe, lenient, cls.label)
         event["action"] = action
 
         # ---- bus event for automations
@@ -672,6 +900,7 @@ class LoginAnalyser:
                 ban["enforced"] = self._apply_ban(ip)
         self.prefilter.install(self._ban_manager())
         self.prefilter.tick()
+        self.netdb.tick()
         if expired or self.prefilter.dirty:
             self.prefilter.dirty = False
             self._changed()
@@ -805,11 +1034,28 @@ class LoginAnalyser:
             "events": self.events[-event_limit:],
             "options": options,
             "preblock_hits": self.prefilter.hits,
+            "nets": self._nets(),
+            "netdb": self.netdb.status(),
+            "netblocks": {
+                k: {kk: vv for kk, vv in nb.items() if kk != "cidrs"} | {"ranges": len(nb.get("cidrs") or [])}
+                for k, nb in self.prefilter.netblocks.items()
+            },
+            "networks_seen": self.networks_seen,
             "prefilter": self.prefilter.status(),
             "abuse_reports": self.reporter.log[-100:],
             "abuse_reporting": bool(self.opt(CONF_ABUSEIPDB_REPORT) and (self.opt(CONF_ABUSEIPDB_KEY) or "").strip()),
             "now": _now(),
         }
+
+    def _nets(self) -> dict[str, dict[str, Any]]:
+        """Network (ASN) of every IP the panel shows, looked up locally."""
+        if not self.netdb.loaded:
+            return {}
+        out: dict[str, dict[str, Any]] = {}
+        for ip in (*self.ips, *self.prefilter.hits, *self.successes):
+            if ip not in out and (net := self.netdb.lookup(ip)) is not None:
+                out[ip] = net
+        return out
 
     def ip_events(self, ip: str) -> list[dict[str, Any]]:
         return [e for e in self.events if e["ip"] == ip][-MAX_EVENTS_PER_IP:]
@@ -822,6 +1068,17 @@ class LoginAnalyser:
     @staticmethod
     def is_public(ip: str) -> bool:
         return is_public(ip)
+
+
+def _client_label(name: str | None, client_id: str | None) -> str:
+    if name:
+        return f"token: {name}"
+    cid = (client_id or "").lower()
+    if "home-assistant.io/android" in cid:
+        return "Android app"
+    if "home-assistant.io/ios" in cid:
+        return "iOS app"
+    return f"browser ({urlparse(client_id or '').netloc or client_id or '?'})"
 
 
 def _bump(counter: dict[str, int], key: str, cap: int = 50) -> None:

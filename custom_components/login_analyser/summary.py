@@ -38,6 +38,15 @@ def build_summary(a: LoginAnalyser, now: float | None = None) -> dict[str, Any]:
     new_logins = [
         ip for ip, r in a.successes.items() if r.get("first", 0) >= start and a.is_public(ip)
     ]
+    new_networks = [
+        f"{n['name']} ({n['cc']})" if n.get("cc") else n["name"]
+        for n in a.networks_seen.values()
+        if n.get("first", 0) >= start
+    ]
+    pre_kinds: Counter[str] = Counter()
+    for rec in a.prefilter.hits.values():
+        if rec.get("last", 0) >= start:
+            pre_kinds.update(rec.get("categories") or {})
     reports = [r for r in a.reporter.log if r["ts"] >= start and r.get("ok")]
     return {
         "attempts": len(week),
@@ -50,6 +59,11 @@ def build_summary(a: LoginAnalyser, now: float | None = None) -> dict[str, Any]:
         "new_bans": len(new_bans),
         "preblocked": preblocked,
         "new_login_ips": new_logins,
+        "new_login_networks": new_networks,
+        "preblocked_kinds": pre_kinds.most_common(4),
+        "networks_known": bool(a.networks_seen) and all(
+            (a.successes[ip].get("net") or {}).get("asn") is not None for ip in new_logins
+        ),
         "abuse_reports": len(reports),
     }
 
@@ -73,11 +87,23 @@ def format_summary(s: dict[str, Any]) -> str:
             "⚠️ **Attackers used real usernames: " + ", ".join(s["real_usernames"])
             + ".** Make sure those accounts have strong passwords and two-step verification."
         )
-    if s["new_login_ips"]:
+    if s.get("preblocked_kinds"):
+        lines.append("🚫 Pre-blocked were after: " + ", ".join(f"{k} {n}" for k, n in s["preblocked_kinds"]))
+    if s.get("new_login_networks"):
         lines.append(
+            "🔑 **Sign-ins from networks never used before: " + ", ".join(s["new_login_networks"][:6])
+            + ".** Check you recognise them."
+        )
+    elif s["new_login_ips"]:
+        lines.append(
+            f"🔑 {len(s['new_login_ips'])} new sign-in address(es), all on networks you have used before."
+            if s.get("networks_known") else
             "🔑 Logins from new internet addresses: " + ", ".join(s["new_login_ips"][:8])
             + ". Check you recognise them."
         )
     if not s["attempts"] and not s["preblocked"]:
-        lines = ["A quiet week: no failed logins and nothing pre-blocked."]
+        # keep anything about your own sign-ins: that matters most in a quiet week
+        lines = ["A quiet week: no failed logins and nothing pre-blocked."] + [
+            line for line in lines if line.startswith("🔑")
+        ]
     return "\n\n".join(lines)

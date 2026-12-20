@@ -20,6 +20,19 @@ const ago = (ts, now) => {
   return `${Math.round(s / 86400)}d ago`;
 };
 const sevClass = (s) => (s >= 5 ? "sev5" : s >= 4 ? "sev4" : s >= 3 ? "sev3" : "sev1");
+const shortUA = (ua) => {
+  ua = ua || "";
+  let m = ua.match(/Home ?Assistant\/[\d.]+[^(]*\(([^;)]+);\s*([^)]+)\)/);
+  if (m) return `HA app · ${m[2].trim()}`;
+  m = ua.match(/HomeAssistant\/|io\.robbie/);
+  if (m) return "HA app (iOS)";
+  if (/okhttp/i.test(ua)) return "Android app (background)";
+  if (/websockets|python/i.test(ua)) return "Local script / add-on";
+  const os = /iPhone/.test(ua) ? "iPhone" : /iPad/.test(ua) ? "iPad" : /Android/.test(ua) ? "Android" : /Mac OS X/.test(ua) ? "Mac" : /Windows/.test(ua) ? "Windows" : /Linux/.test(ua) ? "Linux" : "";
+  const br = /Edg\//.test(ua) ? "Edge" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "";
+  return [br, os].filter(Boolean).join(" on ") || ua.slice(0, 40) || "(no user agent)";
+};
+const netLabel = (n) => (n ? `${n.name}${n.cc ? ` (${n.cc})` : ""}` : "");
 const top = (obj, n = 10) => Object.entries(obj || {}).sort((a, b) => b[1] - a[1]).slice(0, n);
 
 class LoginAnalyserPanel extends HTMLElement {
@@ -83,6 +96,21 @@ class LoginAnalyserPanel extends HTMLElement {
       if (kind === "unban") await this._ws({ type: "login_analyser/unban", ip });
       if (kind === "enrich") await this._ws({ type: "login_analyser/enrich", ip });
       if (kind === "refreshlists") await this._ws({ type: "login_analyser/refresh_lists" });
+      if (kind === "unblocknet") await this._ws({ type: "login_analyser/unblock_network", key: ip });
+    } catch (e) {
+      alert(`Failed: ${e.message || e}`);
+    }
+    await this._load();
+  }
+
+  async _blockNetwork(asn, cidr, label) {
+    if (!confirm(`Block every address on ${label}?\n\nThey will get "403 Forbidden" before they can try anything. You can unblock it on the Networks tab.`)) return;
+    try {
+      let r = await this._ws({ type: "login_analyser/block_network", ...(asn ? { asn } : { cidr }) });
+      if (!r.blocked && r.lockout_risk?.length) {
+        if (!confirm(`Careful: ${r.lockout_risk.length} address(es) that signed in to your Home Assistant are on this network:\n${r.lockout_risk.slice(0, 8).join(", ")}\n\nThose exact addresses stay allowed for 30 days after their last sign-in, but anyone else on this network (for example a new mobile IP) would be locked out.\n\nBlock it anyway?`)) return;
+        r = await this._ws({ type: "login_analyser/block_network", ...(asn ? { asn } : { cidr }), force: true });
+      }
     } catch (e) {
       alert(`Failed: ${e.message || e}`);
     }
@@ -181,13 +209,21 @@ class LoginAnalyserPanel extends HTMLElement {
         <div class="tile"><div class="n">${esc(s.active_bans)}</div><div class="l">active bans</div></div>
         <div class="tile"><div class="n">${tc ? flag(tc[0]) + " " + esc(tc[0]) : "—"}</div><div class="l">top country</div></div>
         <div class="tile"><div class="n">${s.preblocked?.active ? esc(s.preblocked.requests_24h) : "off"}</div><div class="l">pre-blocked · 24h${s.preblocked?.active ? ` <span class="small">(${esc(s.preblocked.ips_24h)} IPs)</span>` : ""}</div></div>
+        ${s.preblocked?.active ? `<div class="tile"><div class="n">${esc(this._pre7d(d))}</div><div class="l">pre-blocked · 7 days</div></div>` : ""}
       </div>`;
   }
 
-  _chart(events, now) {
-    const hours = 48;
+  _pre7d(d) {
+    const nowH = Math.floor(d.now / 3600);
+    return Object.entries(d.prefilter?.hourly || {}).reduce((a, [h, n]) => a + (Number(h) > nowH - 168 ? n : 0), 0);
+  }
+
+  _chart(d) {
+    const { events, now } = d;
+    const hours = 7 * 24;
     const buckets = new Array(hours).fill(0);
     const banned = new Array(hours).fill(0);
+    const pre = new Array(hours).fill(0);
     for (const e of events) {
       const h = Math.floor((now - e.ts) / 3600);
       if (h >= 0 && h < hours) {
@@ -195,14 +231,22 @@ class LoginAnalyserPanel extends HTMLElement {
         if (e.action === "banned") banned[hours - 1 - h]++;
       }
     }
-    const max = Math.max(1, ...buckets);
+    const nowH = Math.floor(now / 3600);
+    for (const [hr, n] of Object.entries(d.prefilter?.hourly || {})) {
+      const h = nowH - Number(hr);
+      if (h >= 0 && h < hours) pre[hours - 1 - h] += n;
+    }
+    const max = Math.max(1, ...buckets.map((v, i) => v + pre[i]));
     const bars = buckets
       .map((v, i) => {
         const hAgo = hours - 1 - i;
-        return `<div class="bar" title="${esc(v)} attempts, ${esc(banned[i])} bans · ${hAgo}h ago"><div style="height:${(v / max) * 100}%"></div></div>`;
+        const when = hAgo < 48 ? `${hAgo}h ago` : `${Math.floor(hAgo / 24)}d ${hAgo % 24}h ago`;
+        return `<div class="bar" title="${esc(v)} failed attempt(s), ${esc(banned[i])} ban(s), ${esc(pre[i])} pre-blocked · ${when}"><div class="pre" style="height:${(pre[i] / max) * 100}%"></div><div style="height:${(v / max) * 100}%"></div></div>`;
       })
       .join("");
-    return `<div class="card"><div class="ct">Attempts per hour · last 48h <span class="muted">(peak ${max})</span></div><div class="chart">${bars}</div><div class="axis"><span>48h ago</span><span>24h ago</span><span>now</span></div></div>`;
+    return `<div class="card"><div class="ct">Requests per hour · last 7 days <span class="muted">(peak ${max})</span></div><div class="chart">${bars}</div>
+      <div class="axis"><span>7 days ago</span><span>3½ days ago</span><span>now</span></div>
+      <div class="legend small muted"><span><i style="background:var(--primary-color)"></i>failed sign-ins / probes that reached HA</span><span><i class="sq" style="background:var(--prebar)"></i>refused by blocklists / blocked networks</span></div></div>`;
   }
 
   _attackers(d) {
@@ -233,7 +277,7 @@ class LoginAnalyserPanel extends HTMLElement {
       return `<tr data-ip="${esc(r.ip)}" class="${this._selected === r.ip ? "sel" : ""}">
         <td><span class="sev ${sevClass(r.max_severity)}"></span><code>${esc(r.ip)}</code><div class="muted small">${esc(r.enrichment?.rdns || "")}</div></td>
         <td>${flag(g.countryCode)} ${esc(g.country || (r.enrichment ? "" : "looking up…"))}<div class="muted small">${esc([g.city, g.regionName].filter(Boolean).join(", "))}</div></td>
-        <td>${esc(g.isp || g.org || "")}<div class="muted small">${esc(g.as || "")}</div>${badges}</td>
+        <td>${esc(d.nets?.[r.ip]?.name || g.isp || g.org || "")}<div class="muted small">${esc(d.nets?.[r.ip] ? "AS" + d.nets[r.ip].asn : g.as || "")}</div>${badges}</td>
         <td>${top(r.categories, 3).map(([c, n]) => `<div class="small">${esc(c)} <span class="muted">×${esc(n)}</span></div>`).join("")}</td>
         <td class="num">${esc(r.count)}</td>
         <td>${ago(r.last_seen, d.now)}<div class="muted small">first ${ago(r.first_seen, d.now)}</div></td>
@@ -327,24 +371,70 @@ class LoginAnalyserPanel extends HTMLElement {
         ${x.error ? `<div class="badt small">Last update failed ${ago(x.error_at, d.now)}: ${esc(x.error)}${x.loaded ? " (using the previous copy)" : ""}</div>` : ""}
       </td></tr>`).join("")}</table>
       <div class="actions"><button id="refreshlists" ${p.refreshing ? "disabled" : ""}>${p.refreshing ? "Updating…" : "Update lists now"}</button></div>` : ""}
+      ${Object.keys(d.netblocks || {}).length ? `<div class="small" style="margin:8px 0">Blocked networks: ${Object.entries(d.netblocks).map(([k, nb]) => `<span class="b bad">${esc(nb.name)} · ${esc(nb.ranges)} range(s)</span>`).join(" ")} <span class="muted">(manage on the Networks tab)</span></div>` : ""}
       <div class="muted small">Never blocked: LAN/private IPs, your whitelist, IPs that logged in successfully in the last 30 days, and webhooks (<code>/api/webhook/…</code>).
       If an allowed person is blocked, add their IP to the whitelist.</div>
     </div>`;
     const rows = Object.entries(d.preblock_hits || {}).map(([ip, r]) => ({ ip, ...r })).sort((a, b) => (b.last ?? 0) - (a.last ?? 0));
+    const after = {};
+    for (const r of rows) for (const [k, n] of Object.entries(r.categories || {})) after[k] = (after[k] || 0) + n;
+    const afterRows = top(after, 12);
+    const total = rows.reduce((a, r) => a + (r.count || 0), 0);
+    const afterCard = afterRows.length ? `<div class="card" style="margin-top:12px"><div class="ct">What they were after <span class="muted small">(${esc(total)} requests from ${esc(rows.length)} IPs, all refused)</span></div>
+      <table class="kv">${afterRows.map(([k, n]) => `<tr><td>${esc(k)}</td><td class="num">${esc(n)}</td><td style="width:40%"><div class="hbar" style="width:${Math.max(2, (n / afterRows[0][1]) * 100)}%"></div></td></tr>`).join("")}</table></div>` : "";
     const body = rows.slice(0, 500).map((r) => {
       const g = r.enrichment?.geo || {};
+      const n = d.nets?.[r.ip];
       return `<tr data-ip="${esc(r.ip)}" class="${this._selected === r.ip ? "sel" : ""}">
         <td><code>${esc(r.ip)}</code></td>
-        <td>${flag(g.countryCode)} ${esc(g.country || "")}<div class="muted small">${esc(g.isp || g.org || "")}</div></td>
+        <td>${flag(g.countryCode || n?.cc)} ${esc(g.country || "")}<div class="muted small">${esc(n?.name || g.isp || g.org || "")}</div></td>
         <td>${esc(r.reason)}</td>
-        <td>${top(r.paths, 2).map(([k]) => `<div class="small"><code class="path">${esc(k.slice(0, 80))}</code></div>`).join("")}</td>
+        <td>${top(r.categories, 3).map(([k, c]) => `<div class="small">${esc(k)} <span class="muted">×${esc(c)}</span></div>`).join("")}
+          ${top(r.paths, 1).map(([k]) => `<div class="small muted"><code class="path">${esc(k.slice(0, 70))}</code></div>`).join("")}</td>
         <td class="num">${esc(r.count)}</td>
         <td>${ago(r.last, d.now)}<div class="muted small">first ${ago(r.first, d.now)}</div></td></tr>`;
     }).join("");
-    return `${status}
+    return `${status}${afterCard}
       <div class="tablewrap" style="margin-top:12px"><table class="list">
-        <thead><tr><th>IP</th><th>Location</th><th>Why blocked</th><th>Requested</th><th>Requests</th><th>Seen</th></tr></thead>
+        <thead><tr><th>IP</th><th>Location / network</th><th>Why blocked</th><th>What they wanted</th><th>Requests</th><th>Seen</th></tr></thead>
         <tbody>${body || `<tr><td colspan="6" class="muted">Nothing pre-blocked yet.</td></tr>`}</tbody></table></div>`;
+  }
+
+  _networks(d) {
+    const db = d.netdb || {};
+    if (!db.enabled) return `<div class="card"><p>Turn on <b>Offline network lookup</b> in the integration options to group attackers by the company whose network they use.</p></div>`;
+    if (!db.loaded) return `<div class="card"><p>${db.error ? `<span class="badt">Could not download the network database: ${esc(db.error)}</span>` : "Downloading the network database (about 11 MB, once a week)…"}</p></div>`;
+    const nets = {};
+    const add = (ip, kind, count, cats) => {
+      const n = d.nets?.[ip];
+      if (!n) return;
+      const k = "AS" + n.asn;
+      const row = nets[k] ||= { key: k, asn: n.asn, name: n.name, cc: n.cc, ips: new Set(), failed: 0, pre: 0, cats: {}, last: 0 };
+      row.ips.add(ip);
+      row[kind] += count || 0;
+      for (const [c, m] of Object.entries(cats || {})) row.cats[c] = (row.cats[c] || 0) + m;
+    };
+    for (const [ip, r] of Object.entries(d.ips)) { add(ip, "failed", r.count, r.categories); if (nets["AS" + d.nets?.[ip]?.asn]) nets["AS" + d.nets[ip].asn].last = Math.max(nets["AS" + d.nets[ip].asn].last, r.last_seen || 0); }
+    for (const [ip, r] of Object.entries(d.preblock_hits || {})) { add(ip, "pre", r.count, r.categories); if (nets["AS" + d.nets?.[ip]?.asn]) nets["AS" + d.nets[ip].asn].last = Math.max(nets["AS" + d.nets[ip].asn].last, r.last || 0); }
+    const own = new Set(Object.keys(d.successes).map((ip) => d.nets?.[ip] && "AS" + d.nets[ip].asn).filter(Boolean));
+    const rows = Object.values(nets).sort((a, b) => (b.failed + b.pre) - (a.failed + a.pre));
+    const total = rows.reduce((a, r) => a + r.failed + r.pre, 0) || 1;
+    const blocked = Object.entries(d.netblocks || {});
+    return `<p class="muted">Attackers grouped by the company whose network they use. A handful of hosting companies usually send most of the traffic; blocking one of them stops every IP they rent out, including ones that aren't on any blocklist yet.</p>
+      ${blocked.length ? `<div class="card" style="margin-bottom:12px"><div class="ct">Blocked networks</div><table class="kv">${blocked.map(([k, nb]) => `<tr><td>${esc(nb.name)} <span class="muted small">${esc(k)}</span></td><td>${esc(nb.ranges)} range(s) · since ${esc(fmtTime(nb.added))} <button data-unblocknet="${esc(k)}">Unblock</button></td></tr>`).join("")}</table></div>` : ""}
+      <div class="tablewrap"><table class="list"><thead><tr><th>Network</th><th>IPs</th><th>Failed</th><th>Pre-blocked</th><th>Share</th><th>What they did</th><th>Last</th><th></th></tr></thead>
+      <tbody>${rows.map((r) => `<tr class="net" data-netip="${esc([...r.ips][0])}">
+        <td>${flag(r.cc)} <b>${esc(r.name)}</b><div class="muted small">AS${esc(r.asn)}${r.cc ? " · registered in " + esc(r.cc) : ""}</div>
+          ${own.has(r.key) ? `<span class="b ok">you sign in from here too</span>` : ""}</td>
+        <td class="num">${esc(r.ips.size)}</td><td class="num">${esc(r.failed)}</td><td class="num">${esc(r.pre)}</td>
+        <td class="num">${Math.round(((r.failed + r.pre) / total) * 100)}%</td>
+        <td>${top(r.cats, 3).map(([k, n]) => `<div class="small">${esc(k)} <span class="muted">×${esc(n)}</span></div>`).join("")}</td>
+        <td>${ago(r.last, d.now)}</td>
+        <td>${d.netblocks?.[r.key] ? `<span class="b bad">blocked</span>`
+          : own.has(r.key) ? `<span class="small muted">not blockable: you use it</span>`
+          : Object.keys(r.cats).every((c) => c === "MCP client connecting") ? `<span class="small muted">MCP client (e.g. Claude)</span>`
+          : `<button data-blocknet="${esc(r.asn)}" data-netname="${esc(r.name)}">Block network</button>`}</td></tr>`).join("") || `<tr><td colspan="8" class="muted">No attackers yet.</td></tr>`}</tbody></table></div>
+      <p class="small muted">Network data: ${esc(db.source)}, ${esc(Number(db.networks).toLocaleString())} networks, updated ${ago(db.fetched, d.now)}. Looked up on your Home Assistant; no IP is sent anywhere. “Registered in” is where the network's owner is registered, not where the machine is.</p>`;
   }
 
   _map(d) {
@@ -415,10 +505,40 @@ class LoginAnalyserPanel extends HTMLElement {
   }
 
   _success(d) {
-    const rows = Object.entries(d.successes).sort((a, b) => b[1].last - a[1].last);
-    return `<p class="muted">IPs that logged in successfully. These are trusted (never auto-banned) for 30 days if that option is on. Anything here you don't recognise is a red flag.</p>
-      <div class="tablewrap"><table class="list"><thead><tr><th>IP</th><th>Logins</th><th>Last</th><th>User agent</th></tr></thead>
-      <tbody>${rows.map(([ip, r]) => `<tr><td><code>${esc(ip)}</code></td><td>${esc(r.count)}</td><td>${esc(fmtTime(r.last))}</td><td class="small">${esc(r.user_agent)}</td></tr>`).join("") || `<tr><td colspan="4" class="muted">None recorded since install.</td></tr>`}</tbody></table></div>`;
+    const groups = {};
+    for (const [ip, r] of Object.entries(d.successes)) {
+      const n = d.nets?.[ip] || r.net;
+      const priv = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.|::1|fd|fe80|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/i.test(ip);
+      const key = n ? "AS" + n.asn : priv ? "local" : "unknown";
+      const g = groups[key] ||= { key, net: n, priv, ips: [], count: 0, last: 0, first: Infinity, devices: {}, users: new Set() };
+      g.ips.push([ip, r]);
+      g.count += r.count || 0;
+      g.last = Math.max(g.last, r.last || 0);
+      g.first = Math.min(g.first, r.first || Infinity);
+      for (const [ua, c] of Object.entries(r.user_agents || { [r.user_agent || ""]: r.count || 1 })) {
+        const k = shortUA(ua);
+        g.devices[k] = (g.devices[k] || 0) + c;
+      }
+      for (const u of r.users || []) g.users.add(u);
+    }
+    const seen = d.networks_seen || {};
+    const week = d.now - 7 * 86400;
+    const rows = Object.values(groups).sort((a, b) => b.last - a.last);
+    const open = this._openNets ||= new Set();
+    return `<p class="muted">Where you (and your household) sign in from, grouped by network. Phones on mobile data change IP all the time, so one carrier can have dozens of addresses. A network you don't recognise is the thing to look at.</p>
+      <div class="tablewrap"><table class="list"><thead><tr><th>Network</th><th>IPs</th><th>Sign-ins</th><th>Devices</th><th>Users</th><th>First</th><th>Last</th></tr></thead>
+      <tbody>${rows.map((g) => {
+        const isNew = g.net && (seen[g.key]?.first ?? g.first) >= week;
+        const title = g.net ? `${flag(g.net.cc)} <b>${esc(g.net.name)}</b><div class="muted small">AS${esc(g.net.asn)}${g.net.cc ? " · registered in " + esc(g.net.cc) : ""}</div>`
+          : g.priv ? `🏠 <b>Your local network</b>` : `<b>Unknown network</b><div class="muted small">${d.netdb?.loaded ? "not in the network database" : "network database not loaded"}</div>`;
+        const ipRows = open.has(g.key) ? `<tr class="sub"><td colspan="7"><table class="kv small">${g.ips.sort((a, b) => b[1].last - a[1].last).map(([ip, r]) => `<tr><td><code>${esc(ip)}</code></td><td>${esc(r.count)} sign-in(s) · last ${esc(fmtTime(r.last))} · ${esc(shortUA(r.user_agent))}${(r.users || []).length ? " · " + esc(r.users.join(", ")) : ""}</td></tr>`).join("")}</table></td></tr>` : "";
+        return `<tr class="grp" data-grp="${esc(g.key)}"><td>${open.has(g.key) ? "▾" : "▸"} ${title} ${isNew ? `<span class="b warn">new this week</span>` : ""}</td>
+          <td class="num">${esc(g.ips.length)}</td><td class="num">${esc(g.count)}</td>
+          <td class="small">${top(g.devices, 4).map(([k, n]) => `<div>${esc(k)} <span class="muted">×${esc(n)}</span></div>`).join("")}</td>
+          <td class="small">${esc([...g.users].join(", ") || "—")}</td>
+          <td class="nowrap small">${esc(fmtTime(g.first))}</td><td class="nowrap small">${ago(g.last, d.now)}</td></tr>${ipRows}`;
+      }).join("") || `<tr><td colspan="7" class="muted">None recorded since install.</td></tr>`}</tbody></table></div>
+      <p class="small muted">Click a network to see its addresses. Users are matched from Home Assistant's sign-in tokens, so older entries may not have one.</p>`;
   }
 
   _recordDetail(r, x) {
@@ -467,7 +587,9 @@ class LoginAnalyserPanel extends HTMLElement {
           <button data-ban="${esc(ip)}" data-min="10080">Ban 7d</button>
           <button class="danger" data-ban="${esc(ip)}" data-perm="1">Ban forever</button>`}
         <button data-enrich="${esc(ip)}">Refresh lookup</button>
+        ${x.net && !d.netblocks?.["AS" + x.net.asn] && !x.success ? `<button class="danger" data-blocknet="${esc(x.net.asn)}" data-netname="${esc(x.net.name)}">Block network: ${esc(x.net.name)}</button>` : ""}
       </div>
+      ${x.net ? `<div class="small">🌐 Network: <b>${esc(x.net.name)}</b> · AS${esc(x.net.asn)}${x.net.cc ? " · registered in " + esc(x.net.cc) : ""}${d.netblocks?.["AS" + x.net.asn] ? ` <span class="b bad">network blocked</span>` : ""}</div>` : ""}
       ${ban ? `<div class="alert bad">⛔ Banned: ${esc(ban.reason)} — ${ban.expires ? "until " + esc(fmtTime(ban.expires)) : "permanently"}${ban.enforced ? "" : " — <b>NOT enforced</b> (see setup)"}</div>` : ""}
       ${x.whitelisted ? `<div class="alert ok">Whitelisted: ${esc(x.whitelisted)}</div>` : ""}
       ${pb ? `<div class="alert bad">🚫 Pre-blocked ${esc(pb.count)} request(s): ${esc(pb.reason)} · last ${ago(pb.last, d.now)}</div>` : ""}
@@ -530,7 +652,7 @@ class LoginAnalyserPanel extends HTMLElement {
   _render() {
     const d = this._data;
     const s = d?.summary;
-    const tabs = [["attackers", "Attackers"], ["feed", "Live feed"], ["creds", "Credentials & stats"], ["bans", "Bans"], ["preblocked", "Pre-blocked"], ["map", "Map"], ["security", "Security check"], ["success", "Successful logins"]];
+    const tabs = [["attackers", "Attackers"], ["feed", "Live feed"], ["creds", "Credentials & stats"], ["bans", "Bans"], ["preblocked", "Pre-blocked"], ["networks", "Networks"], ["map", "Map"], ["security", "Security check"], ["success", "Your sign-ins"]];
     let body = "";
     if (this._error) body = `<div class="alert bad">${esc(this._error)}</div>`;
     else if (!d) body = `<div class="muted">Loading…</div>`;
@@ -538,7 +660,7 @@ class LoginAnalyserPanel extends HTMLElement {
       body = `
         ${this._setupBanner(s)}
         ${this._tiles(s, d)}
-        ${this._chart(d.events, d.now)}
+        ${this._chart(d)}
         <div class="tabs">${tabs.map(([k, l]) => `<button class="tab ${this._tab === k ? "on" : ""}" data-tab="${k}">${l}</button>`).join("")}</div>
         <div class="tabbody">${
           this._tab === "attackers" ? this._attackers(d) :
@@ -546,6 +668,7 @@ class LoginAnalyserPanel extends HTMLElement {
           this._tab === "creds" ? this._creds(d) :
           this._tab === "bans" ? this._bans(d) :
           this._tab === "preblocked" ? this._preblocked(d) :
+          this._tab === "networks" ? this._networks(d) :
           this._tab === "map" ? this._map(d) :
           this._tab === "security" ? this._securityView(d) : this._success(d)}</div>`;
     }
@@ -595,6 +718,14 @@ class LoginAnalyserPanel extends HTMLElement {
     $("#rerunsec")?.addEventListener("click", () => this._loadSecurity());
     $("#exposure")?.addEventListener("click", () => this._loadExposure());
     $("#sendsummary")?.addEventListener("click", () => this._sendSummary());
+    $$("[data-blocknet]").forEach((b) => b.addEventListener("click", (ev) => { ev.stopPropagation(); this._blockNetwork(Number(b.dataset.blocknet), null, b.dataset.netname); }));
+    $$("[data-unblocknet]").forEach((b) => b.addEventListener("click", (ev) => { ev.stopPropagation(); this._action("unblocknet", b.dataset.unblocknet); }));
+    $$("tr[data-netip]").forEach((tr) => tr.addEventListener("click", (ev) => { if (!ev.target.closest("button")) this._open(tr.dataset.netip); }));
+    $$("tr[data-grp]").forEach((tr) => tr.addEventListener("click", () => {
+      const k = tr.dataset.grp;
+      this._openNets.has(k) ? this._openNets.delete(k) : this._openNets.add(k);
+      this._render();
+    }));
     $$("tr[data-ip]").forEach((tr) => tr.addEventListener("click", (ev) => {
       if (ev.target.closest("button")) return;
       this._open(tr.dataset.ip);
@@ -619,7 +750,8 @@ class LoginAnalyserPanel extends HTMLElement {
 
 const STYLE = `
 :host { display:block; height:100%; background: var(--primary-background-color); color: var(--primary-text-color);
-  font-family: var(--ha-font-family-body, Roboto, sans-serif); --bad:#d93025; --warn:#e8a200; --ok:#1e8e3e; }
+  font-family: var(--ha-font-family-body, Roboto, sans-serif); --bad:#d93025; --warn:#e8a200; --ok:#1e8e3e;
+  --prebar: color-mix(in srgb, var(--secondary-text-color) 45%, transparent); }
 .top { display:flex; align-items:center; gap:12px; height:56px; padding:0 12px; background: var(--app-header-background-color, var(--primary-color));
   color: var(--app-header-text-color, #fff); position:sticky; top:0; z-index:3; }
 .top .title { font-size:20px; flex:1; }
@@ -640,9 +772,11 @@ const STYLE = `
 .small { font-size:12px; }
 .ct { font-weight:500; margin:14px 0 6px; }
 .card .ct { margin-top:0; }
-.chart { display:flex; align-items:flex-end; gap:2px; height:90px; }
+.chart { display:flex; align-items:flex-end; gap:1px; height:90px; }
 .bar { flex:1; height:100%; display:flex; align-items:flex-end; }
-.bar > div { width:100%; background: var(--primary-color); border-radius:2px 2px 0 0; min-height:1px; }
+.bar { flex-direction:column; justify-content:flex-end; }
+.bar > div { width:100%; background: var(--primary-color); min-height:0; }
+.bar > div.pre { background: var(--prebar); }
 .axis { display:flex; justify-content:space-between; font-size:11px; color: var(--secondary-text-color); margin-top:4px; }
 .tabs { display:flex; gap:4px; margin:16px 0 8px; flex-wrap:wrap; }
 .tab { background:none; border:none; border-bottom:2px solid transparent; border-radius:0; padding:8px 12px; color: var(--secondary-text-color); }
@@ -684,6 +818,8 @@ code.path { color: var(--primary-text-color); }
 .row { display:flex; gap:12px; flex-wrap:wrap; margin-bottom:12px; }
 .half { flex:1; min-width:260px; }
 .links a { margin-right:10px; color: var(--primary-color); }
+.hbar { height:8px; border-radius:4px; background: var(--primary-color); opacity:.7; }
+tr.sub td { background: var(--secondary-background-color); cursor:default; }
 svg.map { width:100%; height:auto; display:block; }
 svg.map .dot { cursor:pointer; opacity:.85; }
 svg.map .dot:hover { opacity:1; }

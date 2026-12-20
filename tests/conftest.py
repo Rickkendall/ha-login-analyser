@@ -16,7 +16,7 @@ def auto_enable_custom_integrations(enable_custom_integrations):
 
 
 def make_entry(**options) -> MockConfigEntry:
-    opts = {**DEFAULTS, "geoip_lookup": False, "shodan_internetdb": False, **options}
+    opts = {**DEFAULTS, "geoip_lookup": False, "shodan_internetdb": False, "network_lookup": False, **options}
     return MockConfigEntry(domain=DOMAIN, title="Login Analyser", data={}, options=opts)
 
 

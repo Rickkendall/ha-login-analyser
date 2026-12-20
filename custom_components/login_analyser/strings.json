@@ -23,7 +23,9 @@
           "replace_builtin_notification": "Replace HA's 'Login attempt failed' notification",
           "retention_days": "Keep history for",
           "abuseipdb_report": "Report banned attackers to AbuseIPDB",
-          "weekly_summary": "Weekly summary"
+          "weekly_summary": "Weekly summary",
+          "network_lookup": "Offline network lookup",
+          "new_network_alert": "Alert on sign-in from a new network"
         },
         "data_description": {
           "ban_enabled": "Ban IPs that fail too often or send exploit probes.",
@@ -44,7 +46,9 @@
           "replace_builtin_notification": "Swap the generic notification for a detailed one.",
           "retention_days": "Days of history to keep.",
           "abuseipdb_report": "Needs the API key above. Sends the attacker's IP, the attack type, request paths and user agent. Never usernames, passwords or your address. Each IP at most once a day.",
-          "weekly_summary": "Every Monday at 09:00: attempts, bans, countries and anything that needs your attention. Also sent to the push notification service, if set."
+          "weekly_summary": "Every Monday at 09:00: attempts, bans, countries and anything that needs your attention. Also sent to the push notification service, if set.",
+          "network_lookup": "Shows which company's network each IP belongs to (and lets you block a whole network). Uses the free iptoasn.com database, downloaded weekly (about 11 MB); lookups happen on your Home Assistant, so no IP is sent anywhere.",
+          "new_network_alert": "Notify when someone signs in successfully from a network (ISP, mobile carrier, VPN) that has never been used to sign in before. Needs the offline network lookup."
         },
         "sections": {
           "pre_emptive_blocking": {
@@ -98,7 +102,9 @@
           "replace_builtin_notification": "Replace HA's 'Login attempt failed' notification",
           "retention_days": "Keep history for",
           "abuseipdb_report": "Report banned attackers to AbuseIPDB",
-          "weekly_summary": "Weekly summary"
+          "weekly_summary": "Weekly summary",
+          "network_lookup": "Offline network lookup",
+          "new_network_alert": "Alert on sign-in from a new network"
         },
         "data_description": {
           "ban_enabled": "Ban IPs that fail too often or send exploit probes.",
@@ -119,7 +125,9 @@
           "replace_builtin_notification": "Swap the generic notification for a detailed one.",
           "retention_days": "Days of history to keep.",
           "abuseipdb_report": "Needs the API key above. Sends the attacker's IP, the attack type, request paths and user agent. Never usernames, passwords or your address. Each IP at most once a day.",
-          "weekly_summary": "Every Monday at 09:00: attempts, bans, countries and anything that needs your attention. Also sent to the push notification service, if set."
+          "weekly_summary": "Every Monday at 09:00: attempts, bans, countries and anything that needs your attention. Also sent to the push notification service, if set.",
+          "network_lookup": "Shows which company's network each IP belongs to (and lets you block a whole network). Uses the free iptoasn.com database, downloaded weekly (about 11 MB); lookups happen on your Home Assistant, so no IP is sent anywhere.",
+          "new_network_alert": "Notify when someone signs in successfully from a network (ISP, mobile carrier, VPN) that has never been used to sign in before. Needs the offline network lookup."
         },
         "sections": {
           "pre_emptive_blocking": {

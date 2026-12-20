@@ -12,6 +12,9 @@ A custom integration that logs every failed login and unauthorised request to Ho
 - An alert when an attacker uses one of your **real** usernames
 - What the attempt was: HA login brute force, token abuse, REST API probe, WordPress/Joomla/phpMyAdmin scanner, `.env`/git secrets hunt, router/IoT botnet exploit, Log4Shell, path traversal, command injection, known scanner tools, and so on. Each comes with a severity score.
 - A flag when the request came from a **Home Assistant app**. That is usually your own phone with an expired token, so it is not banned straight away.
+- Your own mistakes are labelled as such. A failed sign-in from an address that has signed in before is shown as "your device", at low severity, not as a brute-force attack.
+- **Wrong two-step code.** Home Assistant only asks for the code after a correct username and password. A wrong code from an address that has never signed in is flagged at the highest severity, because it means someone has that password.
+- An MCP client connecting (for example Claude's Home Assistant connector) is refused on its first request and then signs in with OAuth. That is shown as "MCP client connecting", not as an attack.
 
 **For every attacking IP**
 - Country, region, city, coordinates, timezone, ISP, organisation, ASN ([ip-api.com](https://ip-api.com), free, no key)
@@ -41,8 +44,18 @@ A custom integration that logs every failed login and unauthorised request to Ho
 - A country rule: **only allow** the countries you choose (for example just `CY, GB`), or **block** the countries you choose. Country ranges come from [ipdeny.com](https://www.ipdeny.com) and are refreshed weekly.
 - Never blocked: LAN/private IPs, Tailscale/CGNAT (`100.64.0.0/10`), your whitelist, IPs that logged in successfully in the last 30 days, and webhooks (`/api/webhook/…`).
 - If a list can't be downloaded, the last good copy is used. If a country has never been downloaded, the country rule lets everything through rather than locking you out.
-- The **Pre-blocked** tab shows each blocked IP, why it was blocked, what it requested, and where it is. The IP detail view shows which lists an IP is on, even for normal attackers.
+- The **Pre-blocked** tab shows each blocked IP, why it was blocked, what it was after (secrets and `.env` files, WordPress, Laravel, exposed dev servers, AI API keys, exploit tools and so on), and where it is. The IP detail view shows which lists an IP is on, even for normal attackers.
 - Turn it on under **Settings → Devices & services → Login Analyser → Configure → Pre-emptive blocking**.
+
+**Networks (offline, no IP leaves your HA)**
+- Every IP is matched to the company whose network it is on, using the free [iptoasn.com](https://iptoasn.com) database (public domain). It is downloaded once a week (about 11 MB) and every lookup happens on your Home Assistant.
+- The **Networks** tab groups attackers by network. A handful of hosting companies usually send most of the traffic.
+- **Block network** stops every address a company announces, including ones that are not on any blocklist yet. If you or your household have signed in from that network in the last 90 days, or you are using it right now, you are warned first. Unblock it on the same tab.
+- You can also block a single range (CIDR) from the IP detail view.
+
+**Your sign-ins**
+- The **Your sign-ins** tab groups successful sign-ins by network (your home ISP, each mobile carrier, a VPN), with the devices, the Home Assistant user (matched from sign-in tokens), and when each network was first used. A phone on mobile data can use dozens of addresses; they show as one row.
+- **New network alert:** when someone signs in from a network that has never been used to sign in before, you get a notification (and a push notification if you set a service) with the network, IP, user and device. If it was you on a new network, ignore it. If not, change the password and remove the session.
 
 **Security check**
 - A **Security check** tab that looks for weak spots and tells you how to fix each one:
@@ -52,7 +65,8 @@ A custom integration that logs every failed login and unauthorised request to Ho
   - trusted networks that include public or very wide ranges, and old login methods such as `legacy_api_password`
   - trusted proxies that include public addresses (lets anyone fake their IP)
   - long-lived access tokens nobody has used for 90 days
-  - logins from internet addresses seen for the first time this week
+  - logins from internet addresses seen for the first time this week, with their network
+  - a wrong two-step code from an address that never signed in (someone has the password)
   - whether Nabu Casa remote access is on
 - An optional **open ports** check: finds your public IP (api.ipify.org) and asks [Shodan InternetDB](https://internetdb.shodan.io) what scanners have seen open on it, for example a forwarded port 8123. It only runs when you press the button.
 
@@ -63,9 +77,9 @@ A custom integration that logs every failed login and unauthorised request to Ho
 - The Security check tab lists every report and whether it worked.
 
 **In Home Assistant**
-- **Login Analyser** sidebar panel (admin only) with tiles, a 48-hour chart, and tabs for Attackers, Live feed, Credentials & stats, Bans, Pre-blocked, Map, Security check and Successful logins
+- **Login Analyser** sidebar panel (admin only) with tiles, a 7-day chart of failed attempts and pre-blocked requests, and tabs for Attackers, Live feed, Credentials & stats, Bans, Pre-blocked, Networks, Map, Security check and Your sign-ins
 - A world **map** of where attackers are (dot size = attempts, colour = severity, outlined = banned, squares = pre-blocked). Click a dot to see the IP's details.
-- A **weekly summary** every Monday at 09:00: attempts compared with the week before, new bans, pre-blocked requests, top countries and usernames, and anything that needs attention (real usernames tried, logins from new addresses). It arrives as a notification, and on your phone if you set a push service. Run `login_analyser.send_summary` to get one now
+- A **weekly summary** every Monday at 09:00: attempts compared with the week before, new bans, pre-blocked requests, top countries and usernames, what pre-blocked attackers were after, and anything that needs attention (real usernames tried, sign-ins from networks never used before). It arrives as a notification, and on your phone if you set a push service. Run `login_analyser.send_summary` to get one now
 - Sensors: failed attempts (24h), attacking IPs (24h), active bans, last attacker (with location and ISP as attributes), last attempt time, top country, pre-blocked requests (24h)
 - Events `login_analyser_attempt`, `login_analyser_ban` and `login_analyser_unban` to use in your own automations
 - Replaces HA's vague "Login attempt failed" notification with a detailed one
@@ -117,6 +131,7 @@ pytest
 - Only a private connection such as Tailscale or WireGuard, or a reverse proxy with an allow-list, keeps scanners out completely. If you rarely need remote access, you can switch it off under Settings → Home Assistant Cloud → Remote access. Whatever you use, turn on **multi-factor authentication** for every user (Profile → Security).
 - **Before you use "only allow these countries"**, think about what needs to reach Home Assistant from outside: your phone abroad (it stays allowed for 30 days after a successful login from that IP, but a new hotel or roaming IP will be blocked until you whitelist it or switch the rule off), and Alexa or Google Assistant if you link them without Nabu Casa. Webhooks are always let through. A country rule works on where an IP range is registered, which is usually, but not always, where the user is.
 - HA's own security filter rejects some exploit requests (path traversal, SQL injection, `<script>` in the URL) with a 400 before any login check runs. Those are already blocked, so they never show up as failed logins or in this panel.
+- Network names come from the offline iptoasn.com database, so your own sign-in addresses are never sent anywhere. "Registered in" is the country where the network's owner is registered, not necessarily where the machine is.
 - Only the IP is sent to ip-api.com, Shodan and AbuseIPDB (plus the report comment described above, if reporting is on). Blocklists are downloaded from the sites listed above; country ranges from ipdeny.com. ip-api.com's free tier is plain HTTP and limited to 45 lookups a minute. Results are cached for 7 days.
 - Captured passwords are stored in plain text in `/config/.storage/login_analyser.data`, together with the rest of the history. Turn off **Record passwords tried** if you don't want that.
 - The integration hooks into HA's internal auth functions (`process_wrong_login` and the login form step). A future HA update could break the hook. If it does, the integration logs an error and HA's own login keeps working as normal.

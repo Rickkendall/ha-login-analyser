@@ -33,6 +33,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.http import current_request
 from homeassistant.helpers.storage import Store
 
+from .classify import classify
 from .const import (
     CONF_ABUSEIPDB_KEY,
     CONF_BLOCKLISTS,
@@ -234,6 +235,9 @@ class Prefilter:
         self.meta: dict[str, dict[str, Any]] = {}
         self.hits: dict[str, dict[str, Any]] = {}
         self.hourly: dict[str, int] = {}
+        # networks you blocked by hand: key ("AS218785" or a CIDR) -> details
+        self.netblocks: dict[str, dict[str, Any]] = {}
+        self._netsets: dict[str, RangeSet] = {}
         self.dirty = False
         self._cache: dict[Any, tuple[str | None, float]] = {}
         self._refresh_task: asyncio.Task | None = None
@@ -264,9 +268,10 @@ class Prefilter:
 
     @property
     def active(self) -> bool:
-        return bool(self.opt(CONF_BLOCKLISTS)) or self.opt(CONF_COUNTRY_MODE) in (
-            COUNTRY_MODE_ALLOW,
-            COUNTRY_MODE_BLOCK,
+        return (
+            bool(self.opt(CONF_BLOCKLISTS))
+            or bool(self.netblocks)
+            or self.opt(CONF_COUNTRY_MODE) in (COUNTRY_MODE_ALLOW, COUNTRY_MODE_BLOCK)
         )
 
     # ---------------------------------------------------------- lifecycle
@@ -274,13 +279,16 @@ class Prefilter:
         saved = saved or {}
         self.hits = saved.get("hits", {})
         self.hourly = saved.get("hourly", {})
+        self.netblocks = saved.get("netblocks", {})
+        self._rebuild_netsets()
+        self._backfill_categories()
         self.meta = (await self._store.async_load() or {}).get("meta", {})
         for key in self.wanted():
             await self._async_load_file(key)
         self.schedule_refresh()
 
     def data(self) -> dict[str, Any]:
-        return {"hits": self.hits, "hourly": self.hourly}
+        return {"hits": self.hits, "hourly": self.hourly, "netblocks": self.netblocks}
 
     async def async_unload(self) -> None:
         if self._refresh_task and not self._refresh_task.done():
@@ -348,6 +356,9 @@ class Prefilter:
             return None
         if self.analyser.whitelist_reason(str(addr)) is not None:
             return None
+        for key, rs in self._netsets.items():
+            if addr in rs:
+                return f"Blocked network {self.netblocks[key].get('name') or key}"
         mode = self.opt(CONF_COUNTRY_MODE)
         if mode in (COUNTRY_MODE_ALLOW, COUNTRY_MODE_BLOCK):
             codes = parse_countries(self.opt(CONF_COUNTRIES))[0]
@@ -367,6 +378,46 @@ class Prefilter:
             if rs is not None and addr in rs:
                 return f"On {SOURCES[key]['label']}"
         return None
+
+    # ------------------------------------------------------ network blocks
+    def _rebuild_netsets(self) -> None:
+        sets: dict[str, RangeSet] = {}
+        for key, nb in self.netblocks.items():
+            nets = parse_networks("\n".join(nb.get("cidrs") or []))
+            if nets:
+                sets[key] = RangeSet(nets)
+        self._netsets = sets
+        self._cache.clear()
+
+    def block_network(self, key: str, name: str, cidrs: list[str], asn: int | None = None) -> dict[str, Any]:
+        self.netblocks[key] = {
+            "name": name,
+            "asn": asn,
+            "cidrs": cidrs,
+            "added": time.time(),
+        }
+        self._rebuild_netsets()
+        self.dirty = True
+        return self.netblocks[key]
+
+    def unblock_network(self, key: str) -> bool:
+        existed = self.netblocks.pop(key, None) is not None
+        self._rebuild_netsets()
+        self.dirty = True
+        return existed
+
+    def update_asn_blocks(self, cidrs_for: Any) -> None:
+        """After a network database update, refresh the ranges of blocked ASNs."""
+        changed = False
+        for nb in self.netblocks.values():
+            if nb.get("asn"):
+                cidrs = cidrs_for(nb["asn"])
+                if cidrs and cidrs != nb.get("cidrs"):
+                    nb["cidrs"] = cidrs
+                    changed = True
+        if changed:
+            self._rebuild_netsets()
+            self.dirty = True
 
     def lookup(self, ip: str) -> dict[str, Any]:
         """Which loaded lists/countries contain this IP (for the panel)."""
@@ -399,6 +450,8 @@ class Prefilter:
         rec["count"] += 1
         rec["last"] = now
         rec["reason"] = reason
+        cls = classify(req.path_qs, req.headers.get("user-agent"), req.method)
+        _bump(rec.setdefault("categories", {}), cls.label, 20)
         _bump(rec["paths"], f"{req.method} {req.path_qs}"[:200], 15)
         _bump(rec["user_agents"], (req.headers.get("user-agent") or "")[:200], 5)
         hour = str(int(now // 3600))
@@ -406,6 +459,22 @@ class Prefilter:
         self.dirty = True
         if new:
             self._maybe_enrich(ip)
+
+    def _backfill_categories(self) -> None:
+        """Hits stored before 1.2 have no categories: work them out from the paths."""
+        for rec in self.hits.values():
+            if "categories" in rec:
+                continue
+            ua = next(iter(sorted((rec.get("user_agents") or {}).items(), key=lambda kv: -kv[1])), ("", 0))[0]
+            cats: dict[str, int] = {}
+            for key, n in (rec.get("paths") or {}).items():
+                if key == "(other)":
+                    label = "Other (not itemised)"
+                else:
+                    method, _, path = key.partition(" ")
+                    label = classify(path, ua, method).label
+                cats[label] = cats.get(label, 0) + n
+            rec["categories"] = cats
 
     def _maybe_enrich(self, ip: str) -> None:
         if not self.analyser.opt("geoip_lookup"):

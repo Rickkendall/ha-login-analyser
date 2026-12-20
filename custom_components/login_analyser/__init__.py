@@ -21,7 +21,7 @@ import homeassistant.helpers.config_validation as cv
 
 from . import hooks
 from .analyser import LoginAnalyser
-from .const import DOMAIN, PANEL_COMPONENT, PANEL_STATIC_URL, PANEL_URL
+from .const import CONF_NETWORK_LOOKUP, DOMAIN, PANEL_COMPONENT, PANEL_STATIC_URL, PANEL_URL
 
 _LOGGER = logging.getLogger(__name__)
 PLATFORMS = [Platform.SENSOR]
@@ -57,6 +57,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: LoginAnalyserConfigEntry
 
 async def _async_options_updated(hass: HomeAssistant, entry: LoginAnalyserConfigEntry) -> None:
     entry.runtime_data.prefilter.options_changed()
+    entry.runtime_data.netdb.set_enabled(entry.runtime_data.opt(CONF_NETWORK_LOOKUP))
     entry.runtime_data.reapply_bans()
 
 
@@ -80,7 +81,7 @@ async def _register_panel(hass: HomeAssistant) -> None:
         hass.data[f"{DOMAIN}_static"] = True
     if PANEL_URL in hass.data.get("frontend_panels", {}):
         return
-    version = "1.1.0"
+    version = "1.2.0"
     await panel_custom.async_register_panel(
         hass,
         frontend_url_path=PANEL_URL,
@@ -111,6 +112,8 @@ def _register_websocket(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_security)
     websocket_api.async_register_command(hass, ws_exposure)
     websocket_api.async_register_command(hass, ws_summary)
+    websocket_api.async_register_command(hass, ws_block_network)
+    websocket_api.async_register_command(hass, ws_unblock_network)
 
 
 @websocket_api.websocket_command(
@@ -142,6 +145,7 @@ def ws_ip(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: 
             "preblock": analyser.prefilter.hits.get(msg["ip"]),
             "lists": analyser.prefilter.lookup(msg["ip"]),
             "reports": [r for r in analyser.reporter.log if r["ip"] == msg["ip"]],
+            "net": analyser.netdb.lookup(msg["ip"]),
         },
     )
 
@@ -182,12 +186,46 @@ async def ws_enrich(hass: HomeAssistant, connection: websocket_api.ActiveConnect
     connection.send_result(msg["id"], result)
 
 
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "login_analyser/block_network",
+        vol.Optional("asn"): int,
+        vol.Optional("cidr"): str,
+        vol.Optional("force", default=False): bool,
+    }
+)
+@websocket_api.require_admin
+@callback
+def ws_block_network(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    current_ip = None
+    token = hass.auth.async_get_refresh_token(connection.refresh_token_id) if connection.refresh_token_id else None
+    if token is not None and getattr(token, "last_used_ip", None):
+        current_ip = str(token.last_used_ip)
+    try:
+        result = _get(hass).block_network(
+            asn=msg.get("asn"), cidr=msg.get("cidr"), force=msg["force"], current_ip=current_ip
+        )
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid", str(err))
+        return
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command({vol.Required("type"): "login_analyser/unblock_network", vol.Required("key"): str})
+@websocket_api.require_admin
+@callback
+def ws_unblock_network(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    connection.send_result(msg["id"], {"removed": _get(hass).unblock_network(msg["key"])})
+
+
 @websocket_api.websocket_command({vol.Required("type"): "login_analyser/refresh_lists"})
 @websocket_api.require_admin
 @websocket_api.async_response
 async def ws_refresh_lists(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
-    pf = _get(hass).prefilter
+    analyser = _get(hass)
+    pf = analyser.prefilter
     await pf.async_refresh_now()
+    analyser.netdb.schedule_refresh()  # only if it is a week old
     connection.send_result(msg["id"], pf.status())
 
 
