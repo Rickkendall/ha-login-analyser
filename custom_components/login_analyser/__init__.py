@@ -21,7 +21,7 @@ import homeassistant.helpers.config_validation as cv
 
 from . import hooks
 from .analyser import LoginAnalyser
-from .const import CONF_NETWORK_LOOKUP, DOMAIN, PANEL_COMPONENT, PANEL_STATIC_URL, PANEL_URL
+from .const import CONF_NETWORK_LOOKUP, DOMAIN, VERSION, PANEL_COMPONENT, PANEL_STATIC_URL, PANEL_URL
 
 _LOGGER = logging.getLogger(__name__)
 PLATFORMS = [Platform.SENSOR]
@@ -56,6 +56,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: LoginAnalyserConfigEntry
 
 
 async def _async_options_updated(hass: HomeAssistant, entry: LoginAnalyserConfigEntry) -> None:
+    await entry.runtime_data.paranoia.async_options_changed()
     entry.runtime_data.prefilter.options_changed()
     entry.runtime_data.netdb.set_enabled(entry.runtime_data.opt(CONF_NETWORK_LOOKUP))
     entry.runtime_data.reapply_bans()
@@ -81,7 +82,7 @@ async def _register_panel(hass: HomeAssistant) -> None:
         hass.data[f"{DOMAIN}_static"] = True
     if PANEL_URL in hass.data.get("frontend_panels", {}):
         return
-    version = "1.2.1"
+    version = VERSION
     await panel_custom.async_register_panel(
         hass,
         frontend_url_path=PANEL_URL,
@@ -260,6 +261,12 @@ def _register_services(hass: HomeAssistant) -> None:
     async def send_summary(call: ServiceCall) -> dict[str, Any]:
         return await _get(hass).async_send_summary()
 
+    async def paranoia_sync(call: ServiceCall) -> dict[str, Any]:
+        link = _get(hass).paranoia
+        if not link.enabled:
+            raise HomeAssistantError("Login Analyser is not connected to a Paranoia console")
+        return await link.async_sync(full=True)
+
     ip_schema = vol.Schema({vol.Required("ip"): cv.string})
     hass.services.async_register(
         DOMAIN,
@@ -281,6 +288,9 @@ def _register_services(hass: HomeAssistant) -> None:
     hass.services.async_register(DOMAIN, "clear_history", clear_history)
     hass.services.async_register(
         DOMAIN, "send_summary", send_summary, supports_response=SupportsResponse.OPTIONAL
+    )
+    hass.services.async_register(
+        DOMAIN, "paranoia_sync", paranoia_sync, supports_response=SupportsResponse.OPTIONAL
     )
 
 

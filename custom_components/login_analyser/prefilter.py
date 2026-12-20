@@ -60,6 +60,8 @@ ABUSEIPDB_MIN_AGE = 86400  # free plan: 5 blacklist downloads a day
 AUTO_ENRICH_PER_HOUR = 30
 EXEMPT_PATH_PREFIXES = ("/api/webhook/",)
 
+FLEET_LABEL = "Paranoia fleet blocklist"
+
 # key -> (label, urls, description)
 SOURCES: dict[str, dict[str, Any]] = {
     "firehol_level1": {
@@ -266,11 +268,19 @@ class Prefilter:
                 out[f"cc:{cc}"] = COUNTRY_MAX_AGE
         return out
 
+    def _fleet(self) -> Any:
+        return getattr(self.analyser, "paranoia", None)
+
+    def clear_cache(self) -> None:
+        self._cache.clear()
+
     @property
     def active(self) -> bool:
+        fleet = self._fleet()
         return (
             bool(self.opt(CONF_BLOCKLISTS))
             or bool(self.netblocks)
+            or bool(fleet is not None and fleet.enabled and fleet.fleet_size())
             or self.opt(CONF_COUNTRY_MODE) in (COUNTRY_MODE_ALLOW, COUNTRY_MODE_BLOCK)
         )
 
@@ -377,6 +387,9 @@ class Prefilter:
             rs = self.sets.get(f"list:{key}")
             if rs is not None and addr in rs:
                 return f"On {SOURCES[key]['label']}"
+        fleet = self._fleet()
+        if fleet is not None and fleet.fleet_contains(addr):
+            return f"On {FLEET_LABEL}"
         return None
 
     # ------------------------------------------------------ network blocks
@@ -430,6 +443,9 @@ class Prefilter:
             for key, rs in self.sets.items()
             if key.startswith("list:") and addr in rs
         ]
+        fleet = self._fleet()
+        if fleet is not None and fleet.fleet_contains(addr):
+            lists.append(FLEET_LABEL)
         countries = [key[3:] for key, rs in self.sets.items() if key.startswith("cc:") and addr in rs]
         return {
             "lists": lists,
@@ -546,6 +562,19 @@ class Prefilter:
                     "fetched": meta.get("fetched"),
                     "error": meta.get("error"),
                     "error_at": meta.get("error_at"),
+                }
+            )
+        fleet = self._fleet()
+        if fleet is not None and fleet.enabled:
+            sources.append(
+                {
+                    "key": "paranoia:fleet",
+                    "label": FLEET_LABEL,
+                    "loaded": "intel_fetched" in fleet.state,
+                    "entries": fleet.fleet_size(),
+                    "fetched": fleet.state.get("intel_fetched"),
+                    "error": fleet.state.get("error"),
+                    "error_at": fleet.state.get("error_at"),
                 }
             )
         return {

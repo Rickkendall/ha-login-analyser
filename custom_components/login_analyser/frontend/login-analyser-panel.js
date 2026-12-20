@@ -210,7 +210,15 @@ class LoginAnalyserPanel extends HTMLElement {
         <div class="tile"><div class="n">${tc ? flag(tc[0]) + " " + esc(tc[0]) : "—"}</div><div class="l">top country</div></div>
         <div class="tile"><div class="n">${s.preblocked?.active ? esc(s.preblocked.requests_24h) : "off"}</div><div class="l">pre-blocked · 24h${s.preblocked?.active ? ` <span class="small">(${esc(s.preblocked.ips_24h)} IPs)</span>` : ""}</div></div>
         ${s.preblocked?.active ? `<div class="tile"><div class="n">${esc(this._pre7d(d))}</div><div class="l">pre-blocked · 7 days</div></div>` : ""}
+        ${this._paranoiaTile(d.paranoia)}
       </div>`;
+  }
+
+  _paranoiaTile(p) {
+    if (!p?.enabled) return "";
+    const n = p.error ? "offline" : p.level ? `${esc(p.level)} · ${esc(p.level_name)}` : "waiting";
+    const title = p.error ? `Can't reach the console: ${p.error}` : `Fleet blocklist: ${p.fleet_entries} addresses`;
+    return `<div class="tile" title="${esc(title)}"><div class="n">${n}</div><div class="l">Paranoia level${p.fleet_entries ? ` <span class="small">(${esc(p.fleet_entries)} fleet IPs)</span>` : ""}</div></div>`;
   }
 
   _pre7d(d) {
