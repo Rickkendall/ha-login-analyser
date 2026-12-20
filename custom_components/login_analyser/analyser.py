@@ -39,6 +39,7 @@ from .const import (
     CONF_NETWORK_LOOKUP,
     CONF_NEW_NETWORK_ALERT,
     CONF_NOTIFY_SERVICE,
+    CONF_PARANOIA_SECRET,
     CONF_PERMANENT_AFTER,
     CONF_REPLACE_NOTIFICATION,
     CONF_RETENTION_DAYS,
@@ -60,6 +61,7 @@ from .const import (
 )
 from .enrich import enrich_ip, is_public
 from .netdb import NetDB
+from .paranoia import ParanoiaLink
 from .prefilter import Prefilter
 from .report import Reporter
 from .summary import build_summary, format_summary
@@ -103,14 +105,26 @@ class LoginAnalyser:
         self._last_notify: dict[str, float] = {}
         self._unsubs: list[Any] = []
         self.ban_backend_available = False
+        self.paranoia: ParanoiaLink | None = None
         self.prefilter = Prefilter(self)
         self.reporter = Reporter(hass)
         self.netdb = NetDB(hass, on_loaded=self._on_netdb_loaded)
         self.networks_seeded = False
+        self.paranoia = ParanoiaLink(self)
 
     # ------------------------------------------------------------------ options
     def opt(self, key: str) -> Any:
-        return self.entry.options.get(key, DEFAULTS[key])
+        value = self.entry.options.get(key, DEFAULTS[key])
+        if self.paranoia is not None:
+            # A Paranoia console can only make settings stricter (see paranoia.py).
+            value = self.paranoia.effective(key, value)
+        return value
+
+    def policy_changed(self) -> None:
+        """The Paranoia console's level or overrides changed: re-read the options."""
+        self.prefilter.options_changed()
+        self.reapply_bans()
+        self._changed()
 
     # ---------------------------------------------------------------- lifecycle
     async def async_load(self) -> None:
@@ -123,6 +137,7 @@ class LoginAnalyser:
         self.networks_seeded = data.get("networks_seeded", False)
         if data.get("labels_version", 1) < LABELS_VERSION:
             self._relabel_events()
+        await self.paranoia.async_load()
         await self.prefilter.async_load(data.get("prefilter"))
         self.reporter.load(data.get("abuse_reports"))
         await self.netdb.async_load(self.opt(CONF_NETWORK_LOOKUP))
@@ -141,6 +156,7 @@ class LoginAnalyser:
         for unsub in self._unsubs:
             unsub()
         self._unsubs.clear()
+        await self.paranoia.async_unload()
         await self.prefilter.async_unload()
         await self.netdb.async_unload()
         Prefilter.uninstall(self._ban_manager())
@@ -345,6 +361,7 @@ class LoginAnalyser:
         self._changed()
 
     async def _async_alert_new_network(self, ip: str, net: dict[str, Any], rec: dict[str, Any]) -> None:
+        self.paranoia.note_new_network(ip, net, rec)
         users = ", ".join(rec.get("users") or []) or "unknown"
         clients = ", ".join(rec.get("clients") or [])
         lines = [
@@ -565,6 +582,7 @@ class LoginAnalyser:
                 "label": cls.label,
                 "severity": cls.severity,
                 "username": username,
+                "known_user": known_user,
                 "user_agent": ua,
                 "attempts_total": rec["count"],
                 "action": action,
@@ -901,6 +919,7 @@ class LoginAnalyser:
         self.prefilter.install(self._ban_manager())
         self.prefilter.tick()
         self.netdb.tick()
+        self.paranoia.tick()
         if expired or self.prefilter.dirty:
             self.prefilter.dirty = False
             self._changed()
@@ -1026,8 +1045,10 @@ class LoginAnalyser:
     def snapshot(self, event_limit: int = 1000) -> dict[str, Any]:
         options = {k: self.opt(k) for k in DEFAULTS}
         options[CONF_ABUSEIPDB_KEY] = bool(options[CONF_ABUSEIPDB_KEY])
+        options[CONF_PARANOIA_SECRET] = bool(options[CONF_PARANOIA_SECRET])
         return {
             "summary": self.summary(),
+            "paranoia": self.paranoia.status(),
             "ips": self.ips,
             "bans": self.bans,
             "successes": self.successes,

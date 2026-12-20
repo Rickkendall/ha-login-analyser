@@ -76,6 +76,22 @@ A custom integration that logs every failed login and unauthorised request to Ho
 - What is sent: the attacker's IP, the category (brute force, web app attack, bad bot) and a short comment with the attack types, request paths (without query strings) and user agent. Never usernames, passwords, your hostname or your own address.
 - The Security check tab lists every report and whether it worked.
 
+**Paranoia console (optional)**
+- If you protect your Macs, Windows PCs or WordPress sites with Paranoia, Login Analyser can join the same console. Create a site of kind *Home Assistant* in the console (that needs your authenticator code), then paste the console URL, site ID and secret under **Configure → Paranoia console**.
+- **Shared bans.** Every IP that any enrolled computer, WordPress site or Home Assistant bans goes on the console's fleet blocklist. Login Analyser refuses those IPs on their first request, and its own bans go on the list for everyone else.
+- **Protection levels.** Home Assistant follows the console's level, 1 Safe to 5 Paranoid. The level is a floor: Login Analyser uses whichever is stricter, your setting or the level, so it can only tighten things (fewer attempts before a ban, longer bans, more blocklists). Your whitelist, LAN and recent sign-ins are never blocked at any level.
+
+  | Level | Ban after | Window | First ban | Permanent after | Blocklists added |
+  |---|---|---|---|---|---|
+  | 1 Safe | your setting | your setting | your setting | your setting | fleet list only |
+  | 2 | 3 | 1 h | 24 h | 3 bans | FireHOL level 1 |
+  | 3 | 3 | 2 h | 7 days | 2 bans | + Spamhaus DROP, blocklist.de |
+  | 4 | 2 | 6 h | 30 days | 2 bans | + CINS Army |
+  | 5 Paranoid | 1 | 24 h | 90 days | 1 ban | + Tor exit nodes |
+- **Reporting.** Failed logins (with attack type, score, country and network), bans, sign-ins from new networks and Login Analyser's own errors (with tracebacks) are sent to the console, so they show up in its diagnostics next to your computers'. Passwords are never sent, and usernames only when they are not real users.
+- **Signed both ways.** Every message is signed with the site secret (HMAC-SHA256) and replies older than 5 minutes or with a bad signature are ignored, so nobody in between can lower your level or slip addresses onto the list. Removing the console settings, or disabling the integration, sends a critical alert to the console first.
+- The panel shows the current level, and the **Security check** tab shows whether the console is reachable. Run `login_analyser.paranoia_sync` to sync now.
+
 **In Home Assistant**
 - **Login Analyser** sidebar panel (admin only) with tiles, a 7-day chart of failed attempts and pre-blocked requests, and tabs for Attackers, Live feed, Credentials & stats, Bans, Pre-blocked, Networks, Map, Security check and Your sign-ins
 - A world **map** of where attackers are (dot size = attempts, colour = severity, outlined = banned, squares = pre-blocked). Click a dot to see the IP's details.

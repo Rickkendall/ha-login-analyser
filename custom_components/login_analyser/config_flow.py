@@ -32,6 +32,9 @@ from .const import (
     CONF_NETWORK_LOOKUP,
     CONF_NEW_NETWORK_ALERT,
     CONF_NOTIFY_SERVICE,
+    CONF_PARANOIA_SECRET,
+    CONF_PARANOIA_SITE_ID,
+    CONF_PARANOIA_URL,
     CONF_PERMANENT_AFTER,
     CONF_REPLACE_NOTIFICATION,
     CONF_RETENTION_DAYS,
@@ -45,9 +48,12 @@ from .const import (
     COUNTRY_MODE_OFF,
     DEFAULTS,
     DOMAIN,
+    PARANOIA_KEYS,
     PREFILTER_KEYS,
+    SECTION_PARANOIA,
     SECTION_PREFILTER,
 )
+from .paranoia import SECRET_RE, validate_console_url
 from .prefilter import SOURCES, parse_countries
 
 
@@ -122,6 +128,20 @@ def _schema(cur: dict[str, Any]) -> vol.Schema:
                 ),
                 {"collapsed": not (cur.get(CONF_BLOCKLISTS) or cur.get(CONF_COUNTRY_MODE, COUNTRY_MODE_OFF) != COUNTRY_MODE_OFF)},
             ),
+            vol.Required(SECTION_PARANOIA): section(
+                vol.Schema(
+                    {
+                        vol.Optional(CONF_PARANOIA_URL, default=d(CONF_PARANOIA_URL)): selector.TextSelector(
+                            selector.TextSelectorConfig(type=selector.TextSelectorType.URL)
+                        ),
+                        vol.Optional(CONF_PARANOIA_SITE_ID, default=d(CONF_PARANOIA_SITE_ID)): str,
+                        vol.Optional(CONF_PARANOIA_SECRET, default=d(CONF_PARANOIA_SECRET)): selector.TextSelector(
+                            selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
+                        ),
+                    }
+                ),
+                {"collapsed": not cur.get(CONF_PARANOIA_URL)},
+            ),
         }
     )
 
@@ -134,14 +154,26 @@ def _validate(data: dict[str, Any]) -> dict[str, str]:
         return {"base": "invalid_countries"}
     if data.get(CONF_COUNTRY_MODE, COUNTRY_MODE_OFF) != COUNTRY_MODE_OFF and not codes:
         return {"base": "no_countries"}
+    paranoia = [data.get(k) for k in PARANOIA_KEYS]
+    if any(paranoia):
+        if not all(paranoia):
+            return {"base": "paranoia_incomplete"}
+        if err := validate_console_url(data[CONF_PARANOIA_URL]):
+            return {"base": err}
+        if not SECRET_RE.match(data[CONF_PARANOIA_SECRET]):
+            return {"base": "paranoia_bad_secret"}
     return {}
 
 
 def _clean(user_input: dict[str, Any]) -> dict[str, Any]:
     out = dict(user_input)
     out.update(out.pop(SECTION_PREFILTER, None) or {})
-    for key in PREFILTER_KEYS:
+    out.update(out.pop(SECTION_PARANOIA, None) or {})
+    for key in (*PREFILTER_KEYS, *PARANOIA_KEYS):
         out.setdefault(key, DEFAULTS[key])
+    for key in PARANOIA_KEYS:
+        out[key] = (out[key] or "").strip()
+    out[CONF_PARANOIA_URL] = out[CONF_PARANOIA_URL].rstrip("/")
     for key in (
         CONF_MAX_ATTEMPTS,
         CONF_FIND_TIME,

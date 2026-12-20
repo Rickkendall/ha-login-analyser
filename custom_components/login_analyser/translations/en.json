@@ -66,6 +66,20 @@
               "countries": "Two-letter codes, e.g. CY, GB, GR.",
               "list_refresh_hours": "Country ranges refresh weekly; the AbuseIPDB list at most once a day (free plan limit)."
             }
+          },
+          "paranoia_console": {
+            "name": "Paranoia console (optional)",
+            "description": "Connects Login Analyser to your Paranoia console. It then reports attacks, bans and its own errors there, follows the console's protection level (it can only make your settings stricter, never looser), and blocks every IP that any of your Paranoia-protected computers, WordPress sites or Home Assistants has banned. Create the site in the console (kind: Home Assistant), then paste its details here. Leave all three empty to disconnect.",
+            "data": {
+              "paranoia_console_url": "Console URL",
+              "paranoia_site_id": "Site ID",
+              "paranoia_secret": "Site secret"
+            },
+            "data_description": {
+              "paranoia_console_url": "The address of your Paranoia console. It must use https, unless the console is on your own network.",
+              "paranoia_site_id": "Shown by the console when you create the site.",
+              "paranoia_secret": "The 64-character secret shown once by the console. Every message both ways is signed with it, and replies that are not signed are ignored."
+            }
           }
         }
       }
@@ -76,7 +90,11 @@
     "error": {
       "invalid_countries": "Countries must be two-letter codes such as CY, GB, GR.",
       "no_countries": "Enter at least one country, or set the country rule to Off.",
-      "report_needs_key": "Reporting to AbuseIPDB needs an API key."
+      "report_needs_key": "Reporting to AbuseIPDB needs an API key.",
+      "paranoia_incomplete": "Fill in all three Paranoia console fields, or leave all three empty.",
+      "paranoia_bad_secret": "The Paranoia site secret must be the 64-character code (0-9, a-f) the console showed.",
+      "invalid_console_url": "Enter the console's full address, starting with https://.",
+      "console_needs_https": "Use https:// for a console outside your own network."
     }
   },
   "options": {
@@ -145,6 +163,20 @@
               "countries": "Two-letter codes, e.g. CY, GB, GR.",
               "list_refresh_hours": "Country ranges refresh weekly; the AbuseIPDB list at most once a day (free plan limit)."
             }
+          },
+          "paranoia_console": {
+            "name": "Paranoia console (optional)",
+            "description": "Connects Login Analyser to your Paranoia console. It then reports attacks, bans and its own errors there, follows the console's protection level (it can only make your settings stricter, never looser), and blocks every IP that any of your Paranoia-protected computers, WordPress sites or Home Assistants has banned. Create the site in the console (kind: Home Assistant), then paste its details here. Leave all three empty to disconnect.",
+            "data": {
+              "paranoia_console_url": "Console URL",
+              "paranoia_site_id": "Site ID",
+              "paranoia_secret": "Site secret"
+            },
+            "data_description": {
+              "paranoia_console_url": "The address of your Paranoia console. It must use https, unless the console is on your own network.",
+              "paranoia_site_id": "Shown by the console when you create the site.",
+              "paranoia_secret": "The 64-character secret shown once by the console. Every message both ways is signed with it, and replies that are not signed are ignored."
+            }
           }
         }
       }
@@ -152,7 +184,11 @@
     "error": {
       "invalid_countries": "Countries must be two-letter codes such as CY, GB, GR.",
       "no_countries": "Enter at least one country, or set the country rule to Off.",
-      "report_needs_key": "Reporting to AbuseIPDB needs an API key."
+      "report_needs_key": "Reporting to AbuseIPDB needs an API key.",
+      "paranoia_incomplete": "Fill in all three Paranoia console fields, or leave all three empty.",
+      "paranoia_bad_secret": "The Paranoia site secret must be the 64-character code (0-9, a-f) the console showed.",
+      "invalid_console_url": "Enter the console's full address, starting with https://.",
+      "console_needs_https": "Use https:// for a console outside your own network."
     }
   },
   "entity": {
@@ -233,6 +269,10 @@
     "send_summary": {
       "name": "Send summary",
       "description": "Send the weekly summary now (persistent notification, plus your push service if set) and return its figures."
+    },
+    "paranoia_sync": {
+      "name": "Sync with Paranoia console",
+      "description": "Send the heartbeat and queued events to the Paranoia console now, and fetch its protection level and fleet blocklist."
     }
   }
 }

@@ -51,6 +51,7 @@ async def async_run_checks(hass: HomeAssistant, analyser: LoginAnalyser) -> list
         checks.append(pw)
     checks.append(await _tokens(hass))
     checks.append(_new_success_ips(analyser))
+    checks.append(_paranoia(analyser))
     order = {"bad": 0, "warn": 1, "info": 2, "ok": 3}
     checks.sort(key=lambda c: order.get(c["status"], 9))
     return checks
@@ -379,3 +380,46 @@ async def async_exposure_check(hass: HomeAssistant) -> dict[str, Any]:
             "Check each forwarded port on your router and close what you don't need.",
         )
     return _check("exposure", "No open ports found on your internet connection", "ok", detail)
+
+
+# ------------------------------------------------------------------ paranoia
+def _paranoia(analyser: LoginAnalyser) -> dict[str, Any]:
+    st = analyser.paranoia.status()
+    title = "Paranoia console"
+    if not st["enabled"]:
+        return _check(
+            "paranoia", title, "info",
+            "Not connected. If you run Paranoia on your computers, connecting Home Assistant shares bans both "
+            "ways: attackers banned here are blocked on your other machines and sites, and theirs are blocked here.",
+            "Create a Home Assistant site in the Paranoia console, then add its URL, site ID and secret under "
+            "Configure → Paranoia console.",
+        )
+    now = time.time()
+    if st.get("error"):
+        since = st.get("last_ok")
+        ago = f"Last good contact {int((now - since) // 60)} min ago." if since else "It has never answered."
+        if st.get("error_kind") == "signature":
+            return _check(
+                "paranoia", title, "bad",
+                f"The console's replies failed the signature check ({st['error']}). {ago} Something between "
+                "Home Assistant and the console may be tampering with them, or the secret is wrong.",
+                "Check the site secret in Configure → Paranoia console against the console, and that the "
+                "clocks of both machines are right (5-minute window).",
+            )
+        status = "bad" if not since or now - since > 3600 else "warn"
+        return _check(
+            "paranoia", title, status,
+            f"Can't reach {st['console']}: {st['error']}. {ago} {st['queued_events']} events are waiting "
+            "and will be sent when it is back.",
+            "Check the console is running and reachable from Home Assistant.",
+        )
+    if st.get("level") is None:
+        return _check("paranoia", title, "warn", f"Connected to {st['console']}, but no policy has arrived yet.",
+                      "Run the action login_analyser.paranoia_sync, or wait a few minutes.")
+    managed = st.get("managed") or {}
+    extra = f" It is making {len(managed)} of your settings stricter." if managed else ""
+    return _check(
+        "paranoia", title, "ok",
+        f"Connected to {st['console']} at protection level {st['level']} ({st['level_name']}).{extra} "
+        f"The fleet blocklist has {st['fleet_entries']} addresses.",
+    )

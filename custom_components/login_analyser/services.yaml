@@ -35,3 +35,5 @@ lookup_ip:
 clear_history:
 
 send_summary:
+
+paranoia_sync:
