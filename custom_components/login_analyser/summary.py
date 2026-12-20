@@ -46,7 +46,9 @@ def build_summary(a: LoginAnalyser, now: float | None = None) -> dict[str, Any]:
     pre_kinds: Counter[str] = Counter()
     for rec in a.prefilter.hits.values():
         if rec.get("last", 0) >= start:
-            pre_kinds.update(rec.get("categories") or {})
+            pre_kinds.update(
+                {k: n for k, n in (rec.get("categories") or {}).items() if k != "Other (not itemised)"}
+            )
     reports = [r for r in a.reporter.log if r["ts"] >= start and r.get("ok")]
     return {
         "attempts": len(week),

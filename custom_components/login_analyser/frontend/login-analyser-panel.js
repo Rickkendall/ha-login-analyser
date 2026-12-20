@@ -378,10 +378,13 @@ class LoginAnalyserPanel extends HTMLElement {
     const rows = Object.entries(d.preblock_hits || {}).map(([ip, r]) => ({ ip, ...r })).sort((a, b) => (b.last ?? 0) - (a.last ?? 0));
     const after = {};
     for (const r of rows) for (const [k, n] of Object.entries(r.categories || {})) after[k] = (after[k] || 0) + n;
+    const other = after["Other (not itemised)"];
+    delete after["Other (not itemised)"];
     const afterRows = top(after, 12);
+    if (other) afterRows.push(["Other (recorded before 1.2, not itemised)", other]);
     const total = rows.reduce((a, r) => a + (r.count || 0), 0);
     const afterCard = afterRows.length ? `<div class="card" style="margin-top:12px"><div class="ct">What they were after <span class="muted small">(${esc(total)} requests from ${esc(rows.length)} IPs, all refused)</span></div>
-      <table class="kv">${afterRows.map(([k, n]) => `<tr><td>${esc(k)}</td><td class="num">${esc(n)}</td><td style="width:40%"><div class="hbar" style="width:${Math.max(2, (n / afterRows[0][1]) * 100)}%"></div></td></tr>`).join("")}</table></div>` : "";
+      <table class="kv">${afterRows.map(([k, n]) => `<tr><td>${esc(k)}</td><td class="num">${esc(n)}</td><td style="width:40%"><div class="hbar" style="width:${Math.min(100, Math.max(2, (n / afterRows[0][1]) * 100))}%"></div></td></tr>`).join("")}</table></div>` : "";
     const body = rows.slice(0, 500).map((r) => {
       const g = r.enrichment?.geo || {};
       const n = d.nets?.[r.ip];

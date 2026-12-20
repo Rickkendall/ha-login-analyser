@@ -81,7 +81,7 @@ async def _register_panel(hass: HomeAssistant) -> None:
         hass.data[f"{DOMAIN}_static"] = True
     if PANEL_URL in hass.data.get("frontend_panels", {}):
         return
-    version = "1.2.0"
+    version = "1.2.1"
     await panel_custom.async_register_panel(
         hass,
         frontend_url_path=PANEL_URL,
