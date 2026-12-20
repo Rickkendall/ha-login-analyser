@@ -48,7 +48,11 @@ def test_verify_rejects_bad_replies():
             "X-Paranoia-Signature": sign(SECRET, ts, "GET", "/p", "{}")}
     assert verify(SECRET, SITE, good, "GET", "/p", "{}", now=now) is None
     assert verify(SECRET, SITE, good, "GET", "/p", '{"level":1}', now=now) == "bad signature"
-    assert verify(SECRET, "other", good, "GET", "/p", "{}", now=now) == "wrong or missing site id"
+    assert verify(SECRET, "other", good, "GET", "/p", "{}", now=now) == "wrong site id"
+    # the real console signs without echoing the site id: the signature alone is enough
+    console_style = {"X-Paranoia-Console": "console", "X-Paranoia-Timestamp": ts,
+                     "X-Paranoia-Signature": good["X-Paranoia-Signature"]}
+    assert verify(SECRET, SITE, console_style, "GET", "/p", "{}", now=now) is None
     assert verify(SECRET, SITE, good, "GET", "/p", "{}", now=now + 301) == "stale timestamp"
     assert verify("cd" * 32, SITE, good, "GET", "/p", "{}", now=now) == "bad signature"
     assert verify(SECRET, SITE, {"X-Paranoia-Site": SITE}, "GET", "/p", "{}", now=now) == "missing timestamp"

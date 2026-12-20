@@ -164,8 +164,11 @@ def verify(
     secret: str, site_id: str, headers: Any, method: str, path: str, body: str, now: float | None = None
 ) -> str | None:
     """Check a console reply. Returns None if good, else why it was rejected."""
-    if headers.get("X-Paranoia-Site") != site_id:
-        return "wrong or missing site id"
+    # The signature (keyed with this site's own secret) is what proves the reply
+    # is genuine. The console may echo the site id or not; if it does, it must match.
+    echoed = headers.get("X-Paranoia-Site")
+    if echoed is not None and echoed != site_id:
+        return "wrong site id"
     ts = headers.get("X-Paranoia-Timestamp") or ""
     try:
         age = abs((now if now is not None else time.time()) - int(ts))
