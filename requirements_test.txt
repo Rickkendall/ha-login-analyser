@@ -1,1 +1,2 @@
 pytest-homeassistant-custom-component==0.13.375
+habluetooth==7.1.2  # what Home Assistant 2026.10.4 expects; newer versions break the test plugin
