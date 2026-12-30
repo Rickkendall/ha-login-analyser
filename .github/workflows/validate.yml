@@ -29,3 +29,27 @@ jobs:
           cache-dependency-path: requirements_test.txt
       - run: pip install -r requirements_test.txt
       - run: python -m pytest -q
+  release:
+    # Publishes a release when the version merged to main does not have one yet.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [hacs, hassfest, tests]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: release
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(jq -r .version custom_components/login_analyser/manifest.json)
+          if gh release view "v$VERSION" > /dev/null 2>&1; then
+            echo "v$VERSION is already released."
+            exit 0
+          fi
+          awk -v h="## $VERSION" '$0 == h {on = 1; next} /^## / {on = 0} on' CHANGELOG.md > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "::error::CHANGELOG.md has no notes for $VERSION"
+            exit 1
+          fi
+          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "Login Analyser $VERSION" --notes-file notes.md
