@@ -3,7 +3,7 @@
 from typing import Final
 
 DOMAIN: Final = "login_analyser"
-VERSION: Final = "1.3.0"
+VERSION: Final = "1.3.1"
 STORAGE_KEY: Final = "login_analyser.data"
 STORAGE_VERSION: Final = 1
 

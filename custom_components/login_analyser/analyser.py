@@ -88,6 +88,16 @@ def _addr(ip: str) -> IPv4Address | IPv6Address | None:
         return None
 
 
+def _alert_data(domain: str, name: str, tag: str) -> dict[str, Any]:
+    """Extra data for a security alert sent to the site's own push service."""
+    data: dict[str, Any] = {"url": "/login-analyser", "clickAction": "/login-analyser", "tag": tag}
+    if domain == "notify" and name.startswith("mobile_app_"):
+        # Android holds normal-priority messages back while the phone is idle.
+        # Only for the companion app: other services give "priority" other meanings.
+        data.update(priority="high", ttl=0)
+    return data
+
+
 class LoginAnalyser:
     """Holds state and logic. One instance per config entry."""
 
@@ -390,7 +400,7 @@ class LoginAnalyser:
                 {
                     "title": f"🔑 New sign-in network: {net['name']}",
                     "message": "\n\n".join(lines).replace("**", "").replace("`", ""),
-                    "data": {"url": "/login-analyser", "clickAction": "/login-analyser", "tag": f"la_newnet_{net['asn']}"},
+                    "data": _alert_data(domain, name, f"la_newnet_{net['asn']}"),
                 },
                 blocking=False,
             )
@@ -1000,7 +1010,7 @@ class LoginAnalyser:
                     "message": message.replace("**", "").replace("`", "").replace(
                         "\n\n[Open Login Analyser](/login-analyser)", ""
                     ),
-                    "data": {"url": "/login-analyser", "clickAction": "/login-analyser", "tag": f"la_{ip}"},
+                    "data": _alert_data(domain, name, f"la_{ip}"),
                 },
                 blocking=False,
             )

@@ -99,7 +99,7 @@ A custom integration that logs every failed login and unauthorised request to Ho
 - Sensors: failed attempts (24h), attacking IPs (24h), active bans, last attacker (with location and ISP as attributes), last attempt time, top country, pre-blocked requests (24h)
 - Events `login_analyser_attempt`, `login_analyser_ban` and `login_analyser_unban` to use in your own automations
 - Replaces HA's vague "Login attempt failed" notification with a detailed one
-- Optional push notification to your phone, at most one per IP per hour (bans always notify)
+- Optional push notification to your phone, at most one per IP per hour (bans always notify). Alerts to the Home Assistant app are sent as high priority, so Android delivers them even when the phone is idle. Each site only alerts the service set in its own options; leave it empty for no push messages
 
 ## Install
 
